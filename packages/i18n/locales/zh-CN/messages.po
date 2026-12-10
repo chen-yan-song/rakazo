@@ -16633,3 +16633,91 @@ msgstr "零数据保留"
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "ZIP or postal code"
 msgstr "邮政编码"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Star"
+msgstr "加星标"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Starred"
+msgstr "已加星标"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Remove star"
+msgstr "取消星标"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Library"
+msgstr "资料库"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Spreadsheets"
+msgstr "表格"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Presentations"
+msgstr "演示文稿"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Images"
+msgstr "图片"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Videos"
+msgstr "视频"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Markdown"
+msgstr "Markdown"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Other files"
+msgstr "其他文件"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Search files"
+msgstr "搜索文件"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Filter by type"
+msgstr "按类型筛选"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "All types"
+msgstr "全部类型"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Sort by"
+msgstr "排序方式"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Newest first"
+msgstr "最新优先"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Oldest first"
+msgstr "最早优先"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Name A–Z"
+msgstr "名称 A–Z"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Name Z–A"
+msgstr "名称 Z–A"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Group by type"
+msgstr "按类型分组"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Nothing matches."
+msgstr "没有匹配的内容。"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Couldn't load the library."
+msgstr "无法加载资料库。"
+
+#: apps/web/src/components/library/BotLibrary.tsx
+msgid "Pages, files and apps this bot makes show up here."
+msgstr "这个 Bot 制作的页面、文件和应用会显示在这里。"

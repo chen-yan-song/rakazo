@@ -72,7 +72,11 @@ export function useShellShortcutActions({
   const inGroup = Boolean(groupId);
   const chatPanelOpen = inGroup
     ? panel === "group-settings"
-    : panel === "routines" || panel === "pages" || panel === "settings" || panel === "routine";
+    : panel === "routines" ||
+      panel === "pages" ||
+      panel === "library" ||
+      panel === "settings" ||
+      panel === "routine";
   const cycleBots = useMemo(
     () =>
       groupBotsForSidebar(

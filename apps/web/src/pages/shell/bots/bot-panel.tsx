@@ -27,6 +27,7 @@ import { Suspense, useEffect, useId, useRef, useState } from "react";
 import { BotEmailAddressField } from "../../../components/BotEmailAddressField";
 import { ComputerHomeVersions } from "../../../components/computers/ComputerHomeVersions";
 import { ErrorBoundary, SectionLoadFailed } from "../../../components/ErrorBoundary";
+import { BotLibrary } from "../../../components/library/BotLibrary";
 import { PagesList } from "../../../components/pages/PagesList";
 import { botProfilePatch } from "../../../lib/bots/bot-profile-patch";
 import { offerComposerText } from "../../../lib/composer/composer-draft";
@@ -72,7 +73,7 @@ function advancedValues(bot: Bot) {
 }
 
 /** The panel itself, or one of its whole lists. */
-export type BotPanelView = "settings" | "routines" | "pages";
+export type BotPanelView = "settings" | "routines" | "pages" | "library";
 
 /**
  * A bot's panel: its profile, then its computer, routines and pages, then its settings, with the
@@ -570,13 +571,20 @@ export function BotSettings({
             <ChevronLeft className="size-4.5 rtl:rotate-180" strokeWidth={1.75} />
           </Button>
           <div className="text-body-lg font-medium text-foreground">
-            {view === "routines" ? <Trans>Routines</Trans> : <Trans>Pages</Trans>}
+            {view === "routines" ? (
+              <Trans>Routines</Trans>
+            ) : view === "library" ? (
+              <Trans>Library</Trans>
+            ) : (
+              <Trans>Pages</Trans>
+            )}
           </div>
           {headerButtons}
         </PanelHeader>
       ) : null}
       {view === "routines" && routines ? <RoutineList {...routines} /> : null}
       {view === "pages" ? <PagesList botId={bot.id} /> : null}
+      {view === "library" ? <BotLibrary botId={bot.id} /> : null}
       {/* Stays mounted so drafts and the open sections survive a visit to a whole list. */}
       <div hidden={view !== "settings"}>
         <PanelHeader align="end">
@@ -688,7 +696,8 @@ export function BotSettings({
               <RoutineList {...routines} preview />
             </PanelSection>
           ) : null}
-          <PagesList botId={bot.id} preview={{ onOpenAll: () => onViewChange?.("pages") }} />
+          {/* 资料库预览已包含页面，取代原来单独的页面预览。 */}
+          <BotLibrary botId={bot.id} preview={{ onOpenAll: () => onViewChange?.("library") }} />
         </div>
         <ErrorBoundary fallback={<SectionLoadFailed />}>
           <Suspense fallback={null}>

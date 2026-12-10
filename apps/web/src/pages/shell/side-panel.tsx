@@ -82,7 +82,10 @@ export const ShellSidePanel = memo(function ShellSidePanel({
 }) {
   const { t } = useLingui();
   const open = Boolean(panel && (active || activeGroup));
-  const botView = panel === "routines" || panel === "pages" || panel === "settings" ? panel : null;
+  const botView =
+    panel === "routines" || panel === "pages" || panel === "library" || panel === "settings"
+      ? panel
+      : null;
 
   async function createGroup(input: { name: string; botIds: string[] }) {
     const group = await rpc.groups.create(input);
