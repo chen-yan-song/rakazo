@@ -1,26 +1,36 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import { PageIcon } from "@rakazo/chat-ui/web";
+import type { BotLibraryEntryKind, PageVisibility } from "@rakazo/contracts";
 import {
   Button,
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  Input,
   ListSearchInput,
   OptionSelect,
   SectionHeading,
   Spinner,
 } from "@rakazo/ui-web";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import type { LucideIcon } from "lucide-react";
 import {
   AppWindow,
+  BookOpen,
   ChevronRight,
   File,
   FileText,
   FileType,
   ImageIcon,
+  Link2,
   MoreHorizontal,
+  Plus,
   Presentation,
   Sheet,
   Star,
@@ -31,14 +41,42 @@ import { useNavigate } from "react-router-dom";
 import { formatRelativeTime } from "../../lib/locale/relative-time";
 import { useOpenPage } from "../../lib/pages/pages";
 import { createStoredPreference } from "../../lib/preferences/stored-preference";
-import { useSpaceQueries } from "../../lib/query/query";
+import { queryClient, useSpaceQueries } from "../../lib/query/query";
 import type { LibraryItem, LibraryKind, LibrarySort } from "./library-items";
-import { fileItem, LIBRARY_KINDS, libraryView, pageItem } from "./library-items";
+import {
+  computerItem,
+  entryItem,
+  fileItem,
+  LIBRARY_KINDS,
+  libraryView,
+  pageItem,
+} from "./library-items";
 
 /** 每次向服务端各取这么多页面和文件；「显示更多」再取下一批。 */
 const BATCH_SIZE = 60;
 /** 面板首页的预览只露出这几条，其余留给完整视图。 */
 const PREVIEW_COUNT = 3;
+/** 电脑上的文件只翻到这一层，免得把整个家目录展开。 */
+const COMPUTER_DEPTH = 1;
+/** 目录再多就不翻了：依赖、缓存和版本库翻下去只会淹没 bot 真正产出的文件。 */
+const COMPUTER_MAX_DIRS = 20;
+const COMPUTER_MAX_FILES = 200;
+const COMPUTER_SKIP = new Set([
+  "node_modules",
+  ".git",
+  ".cache",
+  ".local",
+  ".npm",
+  ".pnpm-store",
+  ".bun",
+  ".venv",
+  "venv",
+  "__pycache__",
+  ".next",
+  "dist",
+  "build",
+  "target",
+]);
 
 const SORTS: readonly LibrarySort[] = ["date-desc", "date-asc", "name-asc", "name-desc", "type"];
 
@@ -64,6 +102,8 @@ const sortPreference = createStoredPreference<LibrarySort>({
 
 const KIND_ICONS: Record<LibraryKind, LucideIcon | null> = {
   page: null,
+  link: Link2,
+  reference: BookOpen,
   app: AppWindow,
   doc: FileText,
   spreadsheet: Sheet,
@@ -78,6 +118,8 @@ function useKindLabels(): Record<LibraryKind, string> {
   const { t } = useLingui();
   return {
     page: t`Pages`,
+    link: t`Links`,
+    reference: t`References`,
     app: t`Apps`,
     doc: t`Docs`,
     spreadsheet: t`Spreadsheets`,
@@ -89,9 +131,72 @@ function useKindLabels(): Record<LibraryKind, string> {
   };
 }
 
+/** 一行里只放得下几个字，完整的说法留在条目的无障碍名称上。 */
+function useVisibilityLabels(): Record<PageVisibility, string> {
+  const { t } = useLingui();
+  return {
+    private: t`Private`,
+    people: t`Members`,
+    link: t`Link`,
+  };
+}
+
 /**
- * 资料库：一个 bot 做出来的页面、应用和文件汇总在一处，可搜索、按类型筛选、排序和加星标。
- * 每个 bot 单独挂载，切换 bot 时不会短暂显示上一个的内容。
+ * Bot 电脑上的文件：从家目录往下翻一到两层，跳过依赖和缓存目录。
+ * 电脑还没建、没权限或没启动时，这里的列表就是空的。
+ */
+function useComputerFiles(botId: string) {
+  const queries = useSpaceQueries();
+  // 查询键带上空间：换空间时不会把上一个空间的文件当成这个 bot 的。
+  const rootKey = queries.computer.files.queryKey({ input: { botId, path: "/" } });
+  return useQuery({
+    queryKey: [...rootKey, "walk"],
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async () => {
+      const read = (path: string) =>
+        queryClient.fetchQuery(queries.computer.files.queryOptions({ input: { botId, path } }));
+      const items: LibraryItem[] = [];
+      const seen = new Set<string>();
+      let dirs = 0;
+      const walk = async (path: string, depth: number): Promise<void> => {
+        if (items.length >= COMPUTER_MAX_FILES) return;
+        let entries: Awaited<ReturnType<typeof read>>;
+        try {
+          entries = await read(path);
+        } catch {
+          return;
+        }
+        const subdirs: string[] = [];
+        for (const entry of entries) {
+          if (items.length >= COMPUTER_MAX_FILES) break;
+          if (entry.kind === "dir") {
+            const name = entry.path.split("/").pop() ?? "";
+            if (depth > 0 && name && !name.startsWith(".") && !COMPUTER_SKIP.has(name)) {
+              subdirs.push(entry.path);
+            }
+            continue;
+          }
+          const item = computerItem(entry.path);
+          if (seen.has(item.key)) continue;
+          seen.add(item.key);
+          items.push(item);
+        }
+        for (const dir of subdirs) {
+          if (dirs >= COMPUTER_MAX_DIRS || items.length >= COMPUTER_MAX_FILES) return;
+          dirs += 1;
+          await walk(dir, depth - 1);
+        }
+      };
+      await walk("/", COMPUTER_DEPTH);
+      return items;
+    },
+  });
+}
+
+/**
+ * 资料库：一个 bot 做出来的页面、应用和文件，加上它电脑上的文件，汇总在一处，
+ * 可搜索、按类型筛选、排序和加星标。每个 bot 单独挂载，切换 bot 时不会短暂显示上一个的内容。
  */
 export function BotLibrary({
   botId,
@@ -110,6 +215,7 @@ function Library({ botId, preview }: { botId: string; preview?: { onOpenAll: () 
   const openPage = useOpenPage();
   const navigate = useNavigate();
   const kindLabels = useKindLabels();
+  const visibilityLabels = useVisibilityLabels();
   const stars = starsPreference.use();
   const sort = sortPreference.use();
   const [search, setSearch] = useState("");
@@ -139,13 +245,21 @@ function Library({ botId, preview }: { botId: string; preview?: { onOpenAll: () 
       getNextPageParam: (page) => page.nextCursor ?? undefined,
     }),
   );
+  const computer = useComputerFiles(botId);
+  const entries = useQuery(queries.library.list.queryOptions({ input: { botId } }));
+  const download = useMutation(queries.computer.downloadFile.mutationOptions());
+  const removeEntry = useMutation(queries.library.remove.mutationOptions());
+  const [viewing, setViewing] = useState<LibraryItem | null>(null);
+  const [adding, setAdding] = useState(false);
 
   const allItems = useMemo(
     () => [
       ...(pages.data?.pages ?? []).flatMap((read) => read.items.map(pageItem)),
       ...(files.data?.pages ?? []).flatMap((read) => read.items.map(fileItem)),
+      ...(computer.data ?? []),
+      ...(entries.data ?? []).map(entryItem),
     ],
-    [pages.data, files.data],
+    [pages.data, files.data, computer.data, entries.data],
   );
   const shown = useMemo(
     () =>
@@ -158,17 +272,42 @@ function Library({ botId, preview }: { botId: string; preview?: { onOpenAll: () 
   const presentKinds = LIBRARY_KINDS.filter((entry) => allItems.some((item) => item.kind === entry));
   const hasMore = pages.hasNextPage || files.hasNextPage;
   const loading = pages.isPending || files.isPending;
-  const failed = (pages.isError || files.isError) && allItems.length === 0;
+  const failed =
+    (pages.isError || files.isError || entries.isError) && allItems.length === 0;
 
   const toggleStar = (item: LibraryItem) =>
     starsPreference.set(
       starredKeys.has(item.key) ? stars.filter((key) => key !== item.key) : [...stars, item.key],
     );
-  const open = (item: LibraryItem) =>
-    item.source === "page" ? openPage(item.id) : navigate(`/app/artifacts/${item.id}`);
+  const openComputerFile = async (item: LibraryItem) => {
+    if (!item.path) return;
+    const read = await download.mutateAsync({ botId, path: item.path });
+    const bytes = Uint8Array.from(atob(read.contentBase64), (char) => char.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes]));
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = item.name;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+  const deleteEntry = async (item: LibraryItem) => {
+    await removeEntry.mutateAsync({ entryId: item.id });
+    await queryClient.invalidateQueries({
+      queryKey: queries.library.list.queryKey({ input: { botId } }),
+    });
+  };
+  const open = (item: LibraryItem) => {
+    if (item.source === "page") openPage(item.id);
+    else if (item.source === "file") navigate(`/app/artifacts/${item.id}`);
+    else if (item.source === "entry" && item.kind === "link" && item.url) {
+      window.open(item.url, "_blank", "noopener,noreferrer");
+    } else if (item.source === "entry") setViewing(item);
+    else void openComputerFile(item);
+  };
   const retry = () => {
     if (pages.isError) void pages.refetch();
     if (files.isError) void files.refetch();
+    if (entries.isError) void entries.refetch();
   };
   const loadMore = () => {
     if (pages.hasNextPage && !pages.isFetchingNextPage) void pages.fetchNextPage();
@@ -196,10 +335,21 @@ function Library({ botId, preview }: { botId: string; preview?: { onOpenAll: () 
             <span className="truncate text-body text-foreground" dir="auto">
               {item.name}
             </span>
-            <span className="flex items-center gap-1 text-label text-muted-foreground">
-              <span>{kindLabels[item.kind]}</span>
+            <span className="flex min-w-0 items-center gap-1 text-label text-muted-foreground">
+              <span className="shrink-0">{kindLabels[item.kind]}</span>
               <span aria-hidden="true">·</span>
-              <span>{formatRelativeTime(item.updatedAt)}</span>
+              {item.updatedAt ? (
+                <span className="shrink-0">{formatRelativeTime(item.updatedAt)}</span>
+              ) : (
+                <span className="truncate" dir="auto" title={item.path}>
+                  {item.path}
+                </span>
+              )}
+              {item.visibility ? (
+                <span className="shrink-0 rounded-sm border border-border px-1">
+                  {visibilityLabels[item.visibility]}
+                </span>
+              ) : null}
             </span>
           </span>
         </button>
@@ -219,11 +369,16 @@ function Library({ botId, preview }: { botId: string; preview?: { onOpenAll: () 
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-44">
             <DropdownMenuItem onClick={() => open(item)}>
-              <Trans>Open</Trans>
+              {item.source === "computer" ? <Trans>Download</Trans> : <Trans>Open</Trans>}
             </DropdownMenuItem>
             <DropdownMenuItem onClick={() => toggleStar(item)}>
               {isStarred ? <Trans>Remove star</Trans> : <Trans>Star</Trans>}
             </DropdownMenuItem>
+            {item.source === "entry" ? (
+              <DropdownMenuItem onClick={() => void deleteEntry(item)}>
+                <Trans>Remove from library</Trans>
+              </DropdownMenuItem>
+            ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
       </li>
@@ -232,7 +387,7 @@ function Library({ botId, preview }: { botId: string; preview?: { onOpenAll: () 
 
   const emptyText = (
     <p className="px-1 py-2 text-body-sm text-muted-foreground">
-      <Trans>Pages, files and apps this bot makes show up here.</Trans>
+      <Trans>Pages, files and apps this bot makes show up here, along with files on its computer.</Trans>
     </p>
   );
   const errorBlock = (
@@ -277,6 +432,7 @@ function Library({ botId, preview }: { botId: string; preview?: { onOpenAll: () 
         ) : (
           <ul className="flex flex-col">{ordered.slice(0, PREVIEW_COUNT).map(row)}</ul>
         )}
+        <ReferenceDialog item={viewing} onClose={() => setViewing(null)} />
       </section>
     );
   }
@@ -335,6 +491,15 @@ function Library({ botId, preview }: { botId: string; preview?: { onOpenAll: () 
             { value: "type", label: t`Group by type` },
           ]}
         />
+        <Button
+          size="sm"
+          variant="outline"
+          className="ms-auto"
+          onClick={() => setAdding(true)}
+        >
+          <Plus aria-hidden="true" className="size-3.5" />
+          <Trans>Add</Trans>
+        </Button>
       </div>
       {shown.length === 0 ? (
         <p className="px-2 py-1 text-body-sm text-muted-foreground">
@@ -371,6 +536,154 @@ function Library({ botId, preview }: { botId: string; preview?: { onOpenAll: () 
           <Trans>Show more</Trans>
         </Button>
       ) : null}
+      <ReferenceDialog item={viewing} onClose={() => setViewing(null)} />
+      <AddEntryDialog botId={botId} open={adding} onOpenChange={setAdding} />
     </div>
+  );
+}
+
+/** 参考资料没有可以打开的页面，就在这里把备注读完。 */
+function ReferenceDialog({ item, onClose }: { item: LibraryItem | null; onClose: () => void }) {
+  return (
+    <Dialog
+      open={item !== null}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+    >
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="break-words">{item?.name}</DialogTitle>
+        </DialogHeader>
+        {item?.description ? (
+          <p className="whitespace-pre-wrap text-body text-foreground">{item.description}</p>
+        ) : (
+          <p className="text-body-sm text-muted-foreground">
+            <Trans>No description.</Trans>
+          </p>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** 往这个 bot 的资料库里存一条链接或一份参考资料。 */
+function AddEntryDialog({
+  botId,
+  open,
+  onOpenChange,
+}: {
+  botId: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const { t } = useLingui();
+  const queries = useSpaceQueries();
+  const add = useMutation(queries.library.add.mutationOptions());
+  const [kind, setKind] = useState<BotLibraryEntryKind>("link");
+  const [title, setTitle] = useState("");
+  const [url, setUrl] = useState("");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const busy = add.isPending;
+  const submit = async () => {
+    setError(null);
+    if (!title.trim()) {
+      setError(t`Give it a title.`);
+      return;
+    }
+    if (kind === "link" && !url.trim()) {
+      setError(t`A link needs a URL.`);
+      return;
+    }
+    try {
+      await add.mutateAsync({
+        botId,
+        kind,
+        title: title.trim(),
+        ...(kind === "link" ? { url: url.trim() } : {}),
+        ...(kind === "reference" && note.trim() ? { description: note.trim() } : {}),
+      });
+      await queryClient.invalidateQueries({
+        queryKey: queries.library.list.queryKey({ input: { botId } }),
+      });
+      setTitle("");
+      setUrl("");
+      setNote("");
+      onOpenChange(false);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t`Couldn't save it.`);
+    }
+  };
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!busy) onOpenChange(next);
+      }}
+    >
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>
+            <Trans>Add to library</Trans>
+          </DialogTitle>
+        </DialogHeader>
+        <div className="flex flex-col gap-3">
+          <OptionSelect
+            aria-label={t`Kind`}
+            className="w-fit"
+            size="sm"
+            value={kind}
+            onValueChange={setKind}
+            options={[
+              { value: "link" as const, label: t`Link` },
+              { value: "reference" as const, label: t`Reference` },
+            ]}
+          />
+          <label className="flex flex-col gap-1 text-label text-muted-foreground">
+            <Trans>Title</Trans>
+            <Input
+              value={title}
+              maxLength={200}
+              onChange={(event) => setTitle(event.target.value)}
+            />
+          </label>
+          {kind === "link" ? (
+            <label className="flex flex-col gap-1 text-label text-muted-foreground">
+              <Trans>URL</Trans>
+              <Input
+                value={url}
+                inputMode="url"
+                placeholder="https://"
+                onChange={(event) => setUrl(event.target.value)}
+              />
+            </label>
+          ) : (
+            <label className="flex flex-col gap-1 text-label text-muted-foreground">
+              <Trans>What it covers</Trans>
+              <textarea
+                value={note}
+                maxLength={4000}
+                onChange={(event) => setNote(event.target.value)}
+                className="min-h-24 w-full rounded-md border border-input bg-transparent px-3 py-2 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              />
+            </label>
+          )}
+          {error ? (
+            <p role="alert" className="text-body-sm text-destructive">
+              {error}
+            </p>
+          ) : null}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
+            <Trans>Cancel</Trans>
+          </Button>
+          <Button disabled={busy} onClick={() => void submit()}>
+            <Trans>Save</Trans>
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

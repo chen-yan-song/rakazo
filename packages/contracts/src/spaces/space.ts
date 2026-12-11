@@ -159,6 +159,8 @@ export const SpaceChangeKind = z.enum([
   "nativeCalendar",
   "preferences",
   "memory",
+  /** 资料库里存下的链接和参考资料变了。 */
+  "library",
   "messagePins",
   "integrations",
   "vault",

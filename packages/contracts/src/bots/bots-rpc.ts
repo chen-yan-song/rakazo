@@ -63,6 +63,10 @@ import {
 } from "./bot-template.js";
 import { credentialProvidersContract } from "./external-credentials.js";
 import {
+  AddBotLibraryEntryInputSchema,
+  BotLibraryEntrySchema,
+} from "./bot-library.js";
+import {
   CreateScratchpadItemInput,
   ScratchpadItemSchema,
   ScratchpadItemStatusSchema,
@@ -200,6 +204,12 @@ export const botsRpc = {
         releasedGroups: z.number().int().nonnegative(),
       }),
     ),
+  },
+  library: {
+    /** 这个 bot 资料库里存下的链接和参考资料，最新的在前。 */
+    list: oc.input(z.object({ botId: Id })).output(z.array(BotLibraryEntrySchema)),
+    add: oc.input(AddBotLibraryEntryInputSchema).output(BotLibraryEntrySchema),
+    remove: oc.input(z.object({ entryId: Id })).output(z.object({ ok: z.literal(true) })),
   },
   memory: {
     list: oc

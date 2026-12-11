@@ -1009,6 +1009,7 @@ model Space {
   memoryDocuments             MemoryDocument[]
   memberMemoryDocuments       MemberMemoryDocument[]
   memorySuggestions           MemorySuggestion[]
+  botLibraryEntries           BotLibraryEntry[]
   agentHomes                  AgentHome[]
   browserProfiles             BrowserProfile[]
   artifacts                   Artifact[]
@@ -1398,6 +1399,7 @@ model Bot {
   memberComputers   Computer[]        @relation("BotMemberComputers")
   memberMemoryDocuments MemberMemoryDocument[]
   memorySuggestions     MemorySuggestion[]
+  libraryEntries        BotLibraryEntry[]
   routines          Routine[]
   scratchpadItems   ScratchpadItem[]
   taughtSkills      TaughtSkill[]
@@ -2435,6 +2437,26 @@ model MemorySuggestion {
   @@index([spaceId, botId, status])
   @@index([spaceId, proposerUserId])
   @@map("memory_suggestions")
+}
+
+/// 资料库里存下的一条链接或参考资料；bot 和人都会往里存。
+model BotLibraryEntry {
+  id              String   @id @default(cuid())
+  spaceId         String
+  space           Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  botId           String
+  bot             Bot      @relation(fields: [botId], references: [id], onDelete: Cascade)
+  /// "link" 或 "reference"。
+  kind            String
+  title           String
+  url             String?
+  description     String?
+  createdByUserId String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([spaceId, botId, createdAt])
+  @@map("bot_library_entries")
 }
 
 model AgentHome {

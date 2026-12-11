@@ -25,6 +25,7 @@ const READS: Record<ReadChangeKind, readonly Procedure[]> = {
     ["connections", "list"],
     ["connections", "tools"],
   ],
+  library: [["library", "list"]],
   memory: [
     ["memory", "providerConfig"],
     ["memory", "list"],
