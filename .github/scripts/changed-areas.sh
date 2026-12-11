@@ -84,9 +84,11 @@ while IFS= read -r file; do
       ;;
     apps/desktop/* | scripts/pnpm*.mjs | scripts/setup-worktree*.mjs | \
       packages/adapter-kit/* | packages/core/src/node/* | \
-      packages/adapters/src/*computer* | packages/adapters/src/*desktop* | \
-      packages/adapters/src/*sandbox* | packages/adapters/src/*host-* | \
-      packages/adapters/src/storage/home* | packages/adapters/src/computers/host/native-shell* | \
+      packages/adapters/src/computers/* | \
+      packages/adapters/src/providers/computer/desktop/* | \
+      packages/adapters/src/providers/computer/local-vm/* | \
+      packages/adapters/src/providers/computer/wuying/wuying-screen-policy.ts | \
+      packages/adapters/src/storage/home* | \
       packages/adapters/src/browser/page-browser* | packages/adapters/src/storage/file-handle-path* | \
       packages/adapters/src/storage/workspace-save-*)
       native=true
@@ -113,12 +115,13 @@ while IFS= read -r file; do
     .github/workflows/ci.yml | .github/workflows/test-suites.yml | .github/workflows/playwright.yml) ;;
     .github/workflows/*) continue ;;
     apps/www/* | docs/*) continue ;;
-    apps/web/* | apps/desktop/* | packages/ui-web/* | packages/chat-ui/*)
+    apps/web/* | packages/ui-web/* | packages/chat-ui/* | packages/i18n/locales/en/*)
       web=true
       e2e=true
       continue
       ;;
-    apps/exact/* | apps/worker/* | infra/compose/* | scripts/feature-map/*)
+    # Electron-only code, CLI packaging, and non-English catalogs still run builds but skip English browser smoke.
+    apps/desktop/* | apps/cli/* | packages/i18n/locales/* | apps/exact/* | apps/worker/* | infra/compose/* | scripts/feature-map/*)
       web=true
       continue
       ;;

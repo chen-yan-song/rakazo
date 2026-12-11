@@ -26,7 +26,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { Suspense, useEffect, useId, useRef, useState } from "react";
 import { BotEmailAddressField } from "../../../components/BotEmailAddressField";
 import { ComputerHomeVersions } from "../../../components/computers/ComputerHomeVersions";
-import { ErrorBoundary, SectionLoadFailed } from "../../../components/ErrorBoundary";
+import { ErrorBoundary, lazyOverlay, SectionLoadFailed } from "../../../components/ErrorBoundary";
 import { BotLibrary } from "../../../components/library/BotLibrary";
 import { PagesList } from "../../../components/pages/PagesList";
 import { botProfilePatch } from "../../../lib/bots/bot-profile-patch";
@@ -59,6 +59,11 @@ const ScratchpadSection = lazyComponent(() =>
 
 const KnowledgeSection = lazyComponent(() =>
   import("../../space/KnowledgeSection").then((module) => module.KnowledgeSection),
+);
+const ShareBotTemplateDialog = lazyOverlay(() =>
+  import("../../../components/bot-templates/share-bot-template-dialog").then(
+    (module) => module.ShareBotTemplateDialog,
+  ),
 );
 
 /** The fields saved together as soon as one changes, in the order their saved snapshot keeps them. */
@@ -194,6 +199,7 @@ export function BotSettings({
   )
     setChangedBefore(changed);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [sharing, setSharing] = useState(false);
   useEffect(() => {
     if (!settingsOpen || !modelFocusPending.current) return;
     modelFocusPending.current = false;
@@ -608,6 +614,11 @@ export function BotSettings({
               >
                 <Trans>Export</Trans>
               </DropdownMenuItem>
+              {me?.templateSharingEnabled && bot.ownerId === me.userId ? (
+                <DropdownMenuItem onClick={() => setSharing(true)}>
+                  <Trans>Share as template</Trans>
+                </DropdownMenuItem>
+              ) : null}
               <DropdownMenuItem variant="destructive" onClick={onClear}>
                 <Trans>Clear conversation</Trans>
               </DropdownMenuItem>
@@ -873,6 +884,11 @@ export function BotSettings({
         </div>
         {error ? <p className="mt-2 text-body-sm text-destructive">{error}</p> : null}
       </div>
+      {sharing ? (
+        <Suspense fallback={null}>
+          <ShareBotTemplateDialog botId={bot.id} onClose={() => setSharing(false)} />
+        </Suspense>
+      ) : null}
     </div>
   );
 }
