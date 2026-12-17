@@ -1,6 +1,28 @@
 .rk-chat-markdown {
   min-width: 0;
   overflow-wrap: anywhere;
+  line-height: 1.65;
+  --rk-code-comment: #7e7e7e;
+  --rk-code-punctuation: #b9b9b9;
+  --rk-code-keyword: #c586c0;
+  --rk-code-string: #ce9178;
+  --rk-code-number: #b5cea8;
+  --rk-code-function: #dcdcaa;
+  --rk-code-variable: #9cdcfe;
+  --rk-code-regex: #d16969;
+  --rk-code-inline: #d7ba7d;
+}
+
+[data-theme="light"] .rk-chat-markdown {
+  --rk-code-comment: #6e7781;
+  --rk-code-punctuation: #57606a;
+  --rk-code-keyword: #cf222e;
+  --rk-code-string: #0a3069;
+  --rk-code-number: #0550ae;
+  --rk-code-function: #8250df;
+  --rk-code-variable: #953800;
+  --rk-code-regex: #116329;
+  --rk-code-inline: #8a5a12;
 }
 
 /* Semibold, not bold: the system font's 700 reads heavy and smudged beside 420 body text. */
@@ -25,7 +47,7 @@
 .rk-chat-markdown table,
 .rk-chat-markdown ul,
 .rk-chat-markdown ol {
-  margin: 0.65em 0;
+  margin: 0.7em 0;
 }
 
 .rk-chat-markdown h1,
@@ -102,8 +124,12 @@
 
 .rk-chat-markdown a {
   color: var(--link);
+  text-decoration: none;
+}
+
+.rk-chat-markdown a:hover {
   text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--link) 55%, transparent);
+  text-decoration-color: color-mix(in srgb, var(--link) 65%, transparent);
   text-underline-offset: 0.15em;
 }
 
@@ -150,15 +176,18 @@
 }
 
 .rk-chat-markdown code {
-  border: 1px solid var(--border);
-  border-radius: 0.35em;
-  background: var(--secondary);
-  color: var(--foreground);
-  padding: 0.08em 0.32em;
+  border: 1px solid color-mix(in srgb, var(--foreground) 6%, transparent);
+  border-radius: 0.4em;
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+  padding: 0.1em 0.38em;
   font-family: var(--font-mono);
-  font-size: var(--text-body-sm);
+  font-size: 0.9em;
   direction: ltr;
   unicode-bidi: isolate;
+}
+
+.rk-chat-markdown :not(pre) > code {
+  color: var(--rk-code-inline);
 }
 
 .rk-chat-markdown pre {
@@ -175,10 +204,15 @@
 .rk-chat-markdown pre code {
   border: 0;
   background: transparent;
+  color: var(--foreground);
   padding: 0;
   font-size: var(--text-body-sm);
   line-height: var(--text-body-sm--line-height);
   white-space: pre;
+}
+
+.rk-chat-code-line {
+  display: inline;
 }
 
 .rk-chat-math-display {

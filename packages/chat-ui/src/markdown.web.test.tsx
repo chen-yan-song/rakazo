@@ -829,6 +829,20 @@ describe("web markdown prose fences", () => {
     expect(html.querySelector("pre")?.className).toBe("");
   });
 
+  it("syntax-highlights a language fence while keeping its source", () => {
+    const html = renderMarkdown("```ts\nconst a = 1;\n\n  return a;\n```");
+    expect(html.querySelector("pre")?.getAttribute("data-language")).toBe("ts");
+    expect(html.innerHTML).toContain("var(--rk-code-keyword)");
+    expect(html.textContent).toBe("const a = 1;\n\n  return a;");
+  });
+
+  it("highlights shell fences too", () => {
+    const html = renderMarkdown("```bash\ndocker compose up -d # start\n```");
+    expect(html.querySelector("pre")?.getAttribute("data-language")).toBe("bash");
+    expect(html.innerHTML).toContain("var(--rk-code-function)");
+    expect(html.innerHTML).toContain("var(--rk-code-comment)");
+  });
+
   it("copies a text fence's code exactly as written", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const writeText = vi.fn(async () => undefined);

@@ -79,7 +79,7 @@ test("tool activity shows for live and finished runs when the user turned it on"
       "aria-expanded",
       "false",
     );
-    await expect(doneCard.locator("button[aria-expanded]")).toContainText(/Done\s*8 tools\s*12s/);
+    await expect(doneCard.locator("button[aria-expanded]")).toContainText(/Worked for 12s/);
     await captureScreenshot(page, testInfo, `default-done-collapsed-${viewport.name}`);
 
     await doneCard.locator("button[aria-expanded]").click();
@@ -115,7 +115,7 @@ test("the settings toggle hides and restores tool activity", async ({ page }, te
   await openThread(page, "done");
   await expect(page.getByTestId("message-bot-bubble")).toHaveText(REPLY_TEXT);
   await expect(page.getByTestId("tool-activity")).toHaveCount(0);
-  await expect(page.getByText(/Done\s*8 tools/)).toHaveCount(0);
+  await expect(page.getByText(/Worked for 12s/)).toHaveCount(0);
   await captureScreenshot(page, testInfo, "off-done");
 
   await openThread(page, "live");
@@ -130,7 +130,7 @@ test("the settings toggle hides and restores tool activity", async ({ page }, te
   await openThread(page, "done");
   await expect(page.getByTestId("tool-activity")).toHaveCount(1);
   await expect(page.getByTestId("tool-activity").locator("button[aria-expanded]")).toContainText(
-    /Done\s*8 tools/,
+    /Worked for 12s/,
   );
   await captureScreenshot(page, testInfo, "on-again-done");
 });

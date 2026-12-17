@@ -88,7 +88,7 @@ export function ToolActivityDisclosure({
   durationMs?: number;
   children: ReactNode;
 }) {
-  const duration = formatCompactDuration(durationMs);
+  const duration = formatCompactDuration(durationMs)?.replace(/\s+00s$/, "");
   const toolCount = stepCount;
   return (
     <Collapsible
@@ -103,19 +103,28 @@ export function ToolActivityDisclosure({
           live ? "text-foreground/75" : "text-muted-foreground"
         }`}
       >
+        <span className="flex items-center gap-2">
+          {live ? (
+            <>
+              <span>
+                <Trans>Working…</Trans>
+              </span>
+              <span className="text-muted-foreground/70">
+                <Plural value={toolCount} one="# tool" other="# tools" />
+              </span>
+            </>
+          ) : duration ? (
+            <Trans>Worked for {duration}</Trans>
+          ) : (
+            <Trans>Done</Trans>
+          )}
+        </span>
         <ChevronRight
           aria-hidden
           size={14}
           strokeWidth={1.8}
           className="transition-transform duration-150 group-data-panel-open:rotate-90 motion-reduce:transition-none"
         />
-        <span className="flex items-center gap-2">
-          <span>{live ? <Trans>Working…</Trans> : <Trans>Done</Trans>}</span>
-          <span>
-            <Plural value={toolCount} one="# tool" other="# tools" />
-          </span>
-          {!live && duration ? <span>{duration}</span> : null}
-        </span>
       </CollapsibleTrigger>
       <CollapsibleContent hiddenUntilFound>
         <div className="ms-[7px] mt-0.5 border-s border-border ps-3">{children}</div>

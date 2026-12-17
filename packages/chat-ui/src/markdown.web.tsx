@@ -1,3 +1,5 @@
+import type { PrismTheme } from "prism-react-renderer";
+import { Highlight, Prism } from "prism-react-renderer";
 import type { CSSProperties, MouseEvent, ReactElement, ReactNode, RefObject } from "react";
 import {
   Component,
@@ -126,19 +128,136 @@ function CopyButton({ read, label }: { read: () => string; label: string }) {
   );
 }
 
+// Token colours come from CSS variables so one theme covers dark and light.
+const CODE_THEME: PrismTheme = {
+  plain: { color: "inherit", backgroundColor: "transparent" },
+  styles: [
+    {
+      types: ["comment", "prolog", "doctype", "cdata"],
+      style: { color: "var(--rk-code-comment)", fontStyle: "italic" as const },
+    },
+    { types: ["punctuation"], style: { color: "var(--rk-code-punctuation)" } },
+    {
+      types: ["atrule", "keyword"],
+      style: { color: "var(--rk-code-keyword)" },
+    },
+    {
+      types: ["selector", "attr-name", "string", "char", "builtin", "inserted"],
+      style: { color: "var(--rk-code-string)" },
+    },
+    {
+      types: ["property", "tag", "boolean", "number", "constant", "symbol"],
+      style: { color: "var(--rk-code-number)" },
+    },
+    {
+      types: ["operator", "entity", "url", "variable"],
+      style: { color: "var(--rk-code-variable)" },
+    },
+    {
+      types: ["function", "class-name"],
+      style: { color: "var(--rk-code-function)" },
+    },
+    { types: ["regex", "important"], style: { color: "var(--rk-code-regex)" } },
+  ],
+};
+
+// prism-react-renderer ships a small Prism core without shell languages, so add a compact bash grammar.
+const PRISM_LANGUAGES = Prism.languages as Record<string, unknown>;
+if (!PRISM_LANGUAGES.bash) {
+  PRISM_LANGUAGES.bash = {
+    comment: { pattern: /(^|[^"{\\])#.*/, lookbehind: true },
+    string: { pattern: /"(?:\\[\s\S]|[^"\\])*"|'[^']*'/, greedy: true },
+    variable: /\$(?:\w+|\{[^}]+\}|\([^)]*\))/,
+    keyword:
+      /\b(?:if|then|elif|else|fi|for|while|until|do|done|case|esac|in|function|select|export|local|readonly|return|exit|set|unset|source|shift|break|continue)\b/,
+    number: /\b\d+\b/,
+    operator: /\|\||&&|>>|<<|[|&;<>]/,
+    function: { pattern: /(^|[\s;|&(])[\w./-]+(?=\s)/, lookbehind: true },
+  };
+  PRISM_LANGUAGES.shell = PRISM_LANGUAGES.bash;
+}
+
+const CODE_LANGUAGE_ALIASES: Record<string, string> = {
+  bash: "bash",
+  sh: "bash",
+  shell: "bash",
+  zsh: "bash",
+  console: "bash",
+  ts: "typescript",
+  js: "javascript",
+  py: "python",
+  yml: "yaml",
+  md: "markdown",
+  jsonc: "json",
+  json5: "json",
+};
+
+function prismLanguage(language: string): string | null {
+  const raw = language.trim().toLowerCase();
+  if (!raw) return null;
+  const alias = CODE_LANGUAGE_ALIASES[raw] ?? raw;
+  if (PRISM_LANGUAGES[alias]) return alias;
+  if (PRISM_LANGUAGES[raw]) return raw;
+  return null;
+}
+
 function CodeBlock({
   copyable,
   prose,
+  language,
+  node,
+  children,
   ...props
-}: React.ComponentPropsWithoutRef<"pre"> & { copyable: boolean; prose: boolean }) {
+}: React.ComponentPropsWithoutRef<"pre"> & {
+  copyable: boolean;
+  prose: boolean;
+  language?: string;
+  node?: MarkdownHast;
+}) {
   const copy = useMarkdownCopy();
   const preRef = useRef<HTMLPreElement>(null);
   // The parser ends a fence's code with a newline the author didn't write.
   const readCode = useCallback(() => (preRef.current?.textContent ?? "").replace(/\n$/, ""), []);
+  const highlighted = !prose && language ? prismLanguage(language) : null;
+  const source = highlighted ? codeText(codeElement(node)).replace(/\n$/, "") : "";
 
   return (
     <div className="rk-chat-markdown-pre-wrap">
-      <pre {...props} className={prose ? "rk-chat-markdown-pre-prose" : undefined} ref={preRef} />
+      <pre
+        {...props}
+        className={prose ? "rk-chat-markdown-pre-prose" : undefined}
+        data-language={language || undefined}
+        ref={preRef}
+      >
+        {highlighted ? (
+          <Highlight code={source} language={highlighted} theme={CODE_THEME}>
+            {({ tokens, getLineProps, getTokenProps }) => (
+              <code className={`language-${language}`}>
+                {tokens.map((line, i) => {
+                  const blank =
+                    line.length === 1 &&
+                    (line[0]?.content === "\n" ||
+                      (line[0] as { empty?: boolean } | undefined)?.empty === true);
+                  return (
+                    <Fragment key={i}>
+                      {i > 0 ? "\n" : null}
+                      <span {...getLineProps({ line })} className="rk-chat-code-line">
+                        {blank
+                          ? null
+                          : line.map((token, key) => (
+                              <span {...getTokenProps({ token })} key={key} />
+                            ))}
+                      </span>
+                    </Fragment>
+                  );
+                })}
+              </code>
+            )}
+          </Highlight>
+        ) : (
+          children
+        )}
+      </pre>
       {copyable ? <CopyButton read={readCode} label={copy.copyCode} /> : null}
     </div>
   );
@@ -204,9 +323,16 @@ function MarkdownPre({
 }: React.ComponentPropsWithoutRef<"pre"> & { node?: MarkdownHast }) {
   const streamingSource = useContext(StreamingSourceContext);
   const diagram = mermaidFenceSource(node);
-  const prose = diagram === undefined && isProseFence(fenceLanguage(node));
+  const language = fenceLanguage(node);
+  const prose = diagram === undefined && isProseFence(language);
   const codeBlock = (
-    <CodeBlock {...props} copyable={/\S/.test(codeText(codeElement(node)))} prose={prose} />
+    <CodeBlock
+      {...props}
+      node={node}
+      language={language}
+      copyable={/\S/.test(codeText(codeElement(node)))}
+      prose={prose}
+    />
   );
   if (diagram === undefined) return codeBlock;
   // Parser offsets identify the fence inside quotes and lists too. Inspect the original source,
