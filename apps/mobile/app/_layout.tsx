@@ -283,6 +283,7 @@ function ChatContentProviders({
         cancel: t`Cancel`,
         open: t`Open`,
         alwaysOpen: (site) => t`Always open ${site}`,
+        sessionOpen: (site) => t`Allow ${site} for this session`,
       }}
       trustedSites={trustedSites}
       trustSite={trustLinkSite}

@@ -63,6 +63,17 @@ function mountCard() {
 }
 
 describe("ToolActivityDisclosure", () => {
+  it("shows the latest step after the count while a run is live", () => {
+    const html = renderToStaticMarkup(
+      <ToolActivityDisclosure live stepCount={2} currentStep="Check conflicts">
+        <ToolSteps steps={stepsOf(2)} />
+      </ToolActivityDisclosure>,
+    );
+    expect(visibleText(html)).toContain("Working… 2 tools");
+    expect(html).toContain('data-testid="tool-current-step"');
+    expect(visibleText(html)).toContain("Check conflicts");
+  });
+
   it("labels a finished card with the tool count and duration", () => {
     const html = markup({ live: false, stepCount: 2, durationMs: 12000 });
     expect(visibleText(html)).toContain("Worked for 12s");
@@ -177,6 +188,17 @@ describe("ToolSteps", () => {
     expect(all).not.toContain("earlier");
     expect(fits).not.toContain("earlier");
     for (let i = 0; i < 9; i++) expect(all).toContain(`step-${i}<`);
+  });
+
+  it("expands a step with outcomes to show its result counts", () => {
+    const html = renderToStaticMarkup(
+      <ToolSteps steps={[{ label: "Shell", count: 2, outcomes: { succeeded: 1, failed: 1 } }]} />,
+    );
+    expect(html).toContain('data-testid="tool-step-toggle"');
+    expect(html).toContain('aria-expanded="false"');
+    expect(visibleText(html)).toContain("Shell ×2");
+    expect(visibleText(html)).toContain("1 failed");
+    expect(html).not.toContain('data-testid="tool-step-details"');
   });
 
   it("shows what the bot wrote before a step above it", () => {

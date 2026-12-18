@@ -201,6 +201,94 @@ function prismLanguage(language: string): string | null {
   return null;
 }
 
+const InsideCodeBlockContext = createContext(false);
+
+/** Lines past this fold inside the inline card, with "Show all" under the card. */
+const LONG_CODE_LINES = 18;
+
+function WrapIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M4 6h16M4 12h12a3 3 0 0 1 0 6h-4m0 0 2-2m-2 2 2 2M4 18h4"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function InlineCode({
+  source,
+  className,
+  codeProps,
+  children,
+}: {
+  source: string;
+  className?: string;
+  codeProps: React.ComponentPropsWithoutRef<"code">;
+  children: ReactNode;
+}) {
+  const copy = useMarkdownCopy();
+  const [copied, copyText, copyFailed, resetCopy, failedText] = useCopyText();
+  const label = copied ? copy.copied : copy.copyCode;
+  return (
+    <>
+      <button
+        type="button"
+        className="rk-chat-inline-code"
+        data-copied={copied || undefined}
+        title={label}
+        aria-label={label}
+        onClick={() => void copyText(source)}
+      >
+        <code {...codeProps} className={className}>
+          {children}
+        </code>
+      </button>
+      <CopyTextFallback
+        open={copyFailed}
+        onOpenChange={resetCopy}
+        text={failedText}
+        label={copy.copyCode}
+      />
+    </>
+  );
+}
+
+function MarkdownCode({
+  node,
+  className,
+  children,
+  ...props
+}: React.ComponentPropsWithoutRef<"code"> & { node?: MarkdownHast }) {
+  const insidePre = useContext(InsideCodeBlockContext);
+  // A clickable chip inside a link would nest two controls; keep the link's code plain.
+  const enclosingLink = useContext(InsideLinkContext);
+  if (insidePre || enclosingLink !== false) {
+    return (
+      <code className={className} {...props}>
+        {children}
+      </code>
+    );
+  }
+  const source = codeText(node) || (typeof children === "string" ? children : "");
+  if (!source) {
+    return (
+      <code className={className} {...props}>
+        {children}
+      </code>
+    );
+  }
+  return (
+    <InlineCode source={source} className={className} codeProps={props}>
+      {children}
+    </InlineCode>
+  );
+}
+
 function CodeBlock({
   copyable,
   prose,
@@ -219,10 +307,23 @@ function CodeBlock({
   // The parser ends a fence's code with a newline the author didn't write.
   const readCode = useCallback(() => (preRef.current?.textContent ?? "").replace(/\n$/, ""), []);
   const highlighted = !prose && language ? prismLanguage(language) : null;
-  const source = highlighted ? codeText(codeElement(node)).replace(/\n$/, "") : "";
+  const rawCode = codeText(codeElement(node)).replace(/\n$/, "");
+  const source = highlighted ? rawCode : "";
+  const lineCount = rawCode ? rawCode.split("\n").length : 0;
+  const canCollapse = copyable && lineCount > LONG_CODE_LINES;
+  const [wrapped, setWrapped] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const collapsed = canCollapse && !expanded;
+  const wrapLabel = wrapped ? copy.unwrapLines : copy.wrapLines;
+  const languageLabel = language?.trim() ? language.trim() : "";
 
   return (
-    <div className="rk-chat-markdown-pre-wrap">
+    <div
+      className="rk-chat-markdown-pre-wrap"
+      data-wrapped={wrapped || undefined}
+      data-collapsed={collapsed || undefined}
+      data-tools={!prose || undefined}
+    >
       <pre
         {...props}
         className={prose ? "rk-chat-markdown-pre-prose" : undefined}
@@ -255,10 +356,49 @@ function CodeBlock({
             )}
           </Highlight>
         ) : (
-          children
+          <InsideCodeBlockContext.Provider value={true}>{children}</InsideCodeBlockContext.Provider>
         )}
       </pre>
-      {copyable ? <CopyButton read={readCode} label={copy.copyCode} /> : null}
+      {prose ? (
+        copyable ? (
+          <CopyButton read={readCode} label={copy.copyCode} />
+        ) : null
+      ) : (
+        <>
+          {languageLabel ? (
+            <span
+              className="rk-chat-markdown-lang"
+              aria-hidden="true"
+              data-language={languageLabel}
+            />
+          ) : null}
+          <div className="rk-chat-markdown-pre-tools">
+            {copyable ? <CopyButton read={readCode} label={copy.copyCode} /> : null}
+            {copyable ? (
+              <button
+                type="button"
+                className="rk-chat-markdown-tool"
+                aria-label={wrapLabel}
+                aria-pressed={wrapped}
+                title={wrapLabel}
+                onClick={() => setWrapped((value) => !value)}
+              >
+                <WrapIcon />
+              </button>
+            ) : null}
+          </div>
+        </>
+      )}
+      {canCollapse ? (
+        <button
+          type="button"
+          className="rk-chat-markdown-expand"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded ? copy.collapseCode : copy.expandCode}
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -399,7 +539,7 @@ function openExternalLink(url: string) {
 
 function ExternalLinkAlert({ url, onDismiss }: { url: string; onDismiss: () => void }) {
   const copy = useMarkdownLinkCopy();
-  const { trust } = useMarkdownLinkTrust();
+  const { trust, trustSession } = useMarkdownLinkTrust();
   const site = trust ? markdownLinkSite(url) : undefined;
   return (
     <AlertDialog
@@ -417,6 +557,19 @@ function ExternalLinkAlert({ url, onDismiss }: { url: string; onDismiss: () => v
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>{copy.cancel}</AlertDialogCancel>
+          {trust && site && trustSession ? (
+            <AlertDialogAction
+              variant="outline"
+              className="h-auto min-h-8 shrink whitespace-normal break-all"
+              onClick={() => {
+                openExternalLink(url);
+                trustSession(url);
+                onDismiss();
+              }}
+            >
+              {copy.sessionOpen(site)}
+            </AlertDialogAction>
+          ) : null}
           {trust && site ? (
             <AlertDialogAction
               variant="outline"
@@ -491,13 +644,14 @@ export function useLinkPrompt(container: RefObject<HTMLElement | null>): ReactNo
   return dialog;
 }
 
-function ConfirmableAnchor({ href, ...props }: React.ComponentPropsWithoutRef<"a">) {
+function ConfirmableAnchor({ href, title, ...props }: React.ComponentPropsWithoutRef<"a">) {
   const request = useContext(ConfirmLinkContext);
   const { sites } = useMarkdownLinkTrust();
   return (
     <a
       {...props}
       href={href}
+      title={title ?? href}
       target="_blank"
       rel="noreferrer noopener"
       onClick={(event) => holdExternalLink(event, request, sites)}
@@ -820,6 +974,7 @@ export function PageIcon({ className }: { className?: string }) {
 
 const components: Components = {
   a: MarkdownAnchor,
+  code: MarkdownCode,
   img({ node: _node, src, alt, title }) {
     return (
       <MarkdownImage src={typeof src === "string" ? src : undefined} alt={alt} title={title} />

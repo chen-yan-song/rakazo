@@ -9,13 +9,102 @@ import {
 } from "@rakazo/ui-web/components/ui/collapsible";
 import { ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
-import { Fragment } from "react";
+import { Fragment, useState } from "react";
 import { toolStepCount } from "../../lib/chat/tool-activity-view";
 
 type ToolStep = Extract<ThreadMessage["blocks"][number], { kind: "steps" }>["steps"][number];
 
 /** While a run is live, only the most recent steps are listed so a long run does not push the chat down. */
 export const LIVE_TOOL_STEP_WINDOW = 6;
+
+function ToolStepRow({ step, isCurrent }: { step: ToolStep; isCurrent: boolean }) {
+  const [open, setOpen] = useState(false);
+  const outcomes = step.outcomes;
+  const hasOutcomes = Boolean(
+    outcomes && (outcomes.succeeded || outcomes.failed || outcomes.stopped),
+  );
+  const marker = (
+    <span
+      className={`text-label ${
+        isCurrent
+          ? "text-warning motion-safe:animate-[rkPulse_1.2s_ease-in-out_infinite]"
+          : outcomes?.failed && !outcomes.succeeded && !outcomes.stopped
+            ? "text-destructive"
+            : "text-success"
+      }`}
+    >
+      {isCurrent ? "◷" : outcomes?.failed && !outcomes.succeeded && !outcomes.stopped ? "✗" : "✓"}
+    </span>
+  );
+  const label = (
+    <span
+      className={`min-w-0 flex-1 truncate text-body-sm ${
+        isCurrent ? "text-foreground" : "text-muted-foreground"
+      }`}
+      title={step.label}
+    >
+      {step.label}
+      {step.count > 1 ? ` ×${step.count}` : ""}
+    </span>
+  );
+  if (!hasOutcomes) {
+    return (
+      <div className="flex min-w-0 items-center gap-2 leading-5">
+        {marker}
+        {label}
+      </div>
+    );
+  }
+  return (
+    <div className="min-w-0">
+      <button
+        type="button"
+        className="flex min-h-5 w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm py-0 text-left leading-5 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        aria-expanded={open}
+        data-testid="tool-step-toggle"
+        onClick={() => setOpen((value) => !value)}
+      >
+        {marker}
+        {label}
+        {outcomes?.failed ? (
+          <span className="shrink-0 text-label text-destructive">
+            <Trans>{outcomes.failed} failed</Trans>
+          </span>
+        ) : null}
+        <ChevronRight
+          aria-hidden
+          size={12}
+          strokeWidth={1.8}
+          className={`shrink-0 text-muted-foreground transition-transform duration-150 ${
+            open ? "rotate-90" : ""
+          } motion-reduce:transition-none`}
+        />
+      </button>
+      {open ? (
+        <div
+          className="ms-5 mt-0.5 space-y-0.5 text-label text-muted-foreground"
+          data-testid="tool-step-details"
+        >
+          {outcomes?.succeeded ? (
+            <div data-testid="tool-step-succeeded">
+              <Trans>{outcomes.succeeded} succeeded</Trans>
+            </div>
+          ) : null}
+          {outcomes?.failed ? (
+            <div className="text-destructive" data-testid="tool-step-failed">
+              <Trans>{outcomes.failed} failed</Trans>
+            </div>
+          ) : null}
+          {outcomes?.stopped ? (
+            <div data-testid="tool-step-stopped">
+              <Trans>{outcomes.stopped} stopped</Trans>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 export function ToolSteps({
   steps,
@@ -46,26 +135,7 @@ export function ToolSteps({
                 <ChatMarkdown>{step.note}</ChatMarkdown>
               </div>
             ) : null}
-            <div className="flex min-w-0 items-center gap-2 leading-5">
-              <span
-                className={`text-label ${
-                  isCurrent
-                    ? "text-warning motion-safe:animate-[rkPulse_1.2s_ease-in-out_infinite]"
-                    : "text-success"
-                }`}
-              >
-                {isCurrent ? "◷" : "✓"}
-              </span>
-              <span
-                className={`min-w-0 flex-1 truncate text-body-sm ${
-                  isCurrent ? "text-foreground" : "text-muted-foreground"
-                }`}
-                title={step.label}
-              >
-                {step.label}
-                {step.count > 1 ? ` ×${step.count}` : ""}
-              </span>
-            </div>
+            <ToolStepRow step={step} isCurrent={isCurrent} />
           </Fragment>
         );
       })}
@@ -81,11 +151,14 @@ export function ToolActivityDisclosure({
   live,
   stepCount,
   durationMs,
+  currentStep,
   children,
 }: {
   live: boolean;
   stepCount: number;
   durationMs?: number;
+  /** The latest step while the run is live, shown after the tool count. */
+  currentStep?: string;
   children: ReactNode;
 }) {
   const duration = formatCompactDuration(durationMs)?.replace(/\s+00s$/, "");
@@ -112,6 +185,15 @@ export function ToolActivityDisclosure({
               <span className="text-muted-foreground/70">
                 <Plural value={toolCount} one="# tool" other="# tools" />
               </span>
+              {currentStep ? (
+                <span
+                  className="max-w-[16rem] truncate text-muted-foreground/60"
+                  data-testid="tool-current-step"
+                  title={currentStep}
+                >
+                  {currentStep}
+                </span>
+              ) : null}
             </>
           ) : duration ? (
             <Trans>Worked for {duration}</Trans>
@@ -150,7 +232,12 @@ export function StandaloneToolActivity({
   return (
     <div className="flex justify-start" dir="ltr" data-testid="tool-activity-line">
       <div className="max-w-full min-w-0 ps-1">
-        <ToolActivityDisclosure live={live} stepCount={stepCount} durationMs={durationMs}>
+        <ToolActivityDisclosure
+          live={live}
+          stepCount={stepCount}
+          durationMs={durationMs}
+          currentStep={live ? steps.at(-1)?.label : undefined}
+        >
           <ToolSteps
             steps={steps}
             currentIndex={live ? steps.length - 1 : undefined}

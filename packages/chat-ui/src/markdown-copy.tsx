@@ -10,6 +10,10 @@ export type MarkdownCopy = {
   copied: string;
   copyCode: string;
   copyDiagramSource: string;
+  wrapLines: string;
+  unwrapLines: string;
+  expandCode: string;
+  collapseCode: string;
   /** Scrollable regions and the expanded dialog's title. */
   table: string;
   markdownTable: string;
@@ -37,6 +41,10 @@ export const defaultMarkdownCopy: MarkdownCopy = {
   copied: "Copied",
   copyCode: "Copy code",
   copyDiagramSource: "Copy diagram source",
+  wrapLines: "Wrap lines",
+  unwrapLines: "Unwrap lines",
+  expandCode: "Show all",
+  collapseCode: "Show less",
   table: "Table",
   markdownTable: "Markdown table",
   row: "Row",

@@ -747,6 +747,47 @@ describe("web markdown code copy", () => {
     expect(html).toContain('aria-label="Copiar filas"');
     expect(html).toContain("1 a 10 de 12 filas");
   });
+
+  it("copies inline code when its chip is clicked", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const view = await render(<ChatMarkdown>{"运行 `orbctl start` 即可"}</ChatMarkdown>);
+    const button = view.container.querySelector<HTMLButtonElement>("button.rk-chat-inline-code");
+    expect(button?.getAttribute("aria-label")).toBe("Copy code");
+    await act(async () => {
+      button?.click();
+    });
+    expect(writeText).toHaveBeenCalledWith("orbctl start");
+    expect(button?.getAttribute("aria-label")).toBe("Copied");
+    await view.cleanup();
+    Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  it("offers wrap and show-all controls on a long code fence", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const code = Array.from({ length: 24 }, (_, i) => `line-${i} = ${i};`).join("\n");
+    const view = await render(<ChatMarkdown>{`\`\`\`ts\n${code}\n\`\`\``}</ChatMarkdown>);
+    const wrap = view.container.querySelector<HTMLButtonElement>('button[aria-label="Wrap lines"]');
+    expect(wrap).not.toBeNull();
+    await act(async () => {
+      wrap?.click();
+    });
+    expect(wrap?.getAttribute("aria-pressed")).toBe("true");
+    const expand = view.container.querySelector<HTMLButtonElement>(".rk-chat-markdown-expand");
+    expect(expand?.textContent).toBe("Show all");
+    expect(
+      view.container.querySelector(".rk-chat-markdown-pre-wrap")?.getAttribute("data-collapsed"),
+    ).toBe("true");
+    await act(async () => {
+      expand?.click();
+    });
+    expect(expand?.textContent).toBe("Show less");
+    expect(
+      view.container.querySelector(".rk-chat-markdown-pre-wrap")?.hasAttribute("data-collapsed"),
+    ).toBe(false);
+    await view.cleanup();
+  });
 });
 
 describe("web markdown line breaks", () => {
@@ -802,7 +843,7 @@ describe("web markdown direction", () => {
     const holder = renderDirection(
       "`npm install` لتثبيت الحزم.\n\n$x + y$ يساوي الصفر.\n\n```sh\nnpm install\n```\n\n```text\nمرحبا\n```",
     );
-    expect(holder.querySelector("p > code")?.getAttribute("dir")).toBe("ltr");
+    expect(holder.querySelector("p code")?.getAttribute("dir")).toBe("ltr");
     expect(holder.querySelectorAll("p")[1]?.querySelector("span")?.getAttribute("dir")).toBe("ltr");
     expect(holder.querySelectorAll("pre > code[dir], pre[dir]")).toHaveLength(0);
     expect(holder.querySelector("pre.rk-chat-markdown-pre-prose")).not.toBeNull();

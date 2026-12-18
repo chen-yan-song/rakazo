@@ -47,6 +47,17 @@
 .rk-table-scroll {
   overflow: auto;
   max-height: 20em;
+  scrollbar-width: thin;
+}
+
+.rk-table-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.rk-table-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--border);
 }
 
 .rk-table td {
@@ -95,8 +106,7 @@ button.rk-table-sort {
 }
 
 .rk-table-sort-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .rk-table-sort-icon {
@@ -123,11 +133,9 @@ button.rk-table-sort {
   color: var(--muted-foreground);
 }
 
+/* Cards scroll sideways instead of cutting a cell off with a three-dot ellipsis. */
 .rk-table-cell-text {
   display: block;
-  max-width: 60ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .rk-table .rk-align-right {

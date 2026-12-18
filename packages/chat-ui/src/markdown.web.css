@@ -190,6 +190,47 @@
   color: var(--rk-code-inline);
 }
 
+/* Inline code copies on click; the code keeps the same chip look. */
+.rk-chat-inline-code {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+
+.rk-chat-inline-code:hover code {
+  border-color: color-mix(in srgb, var(--foreground) 22%, transparent);
+  background: color-mix(in srgb, var(--foreground) 11%, transparent);
+}
+
+.rk-chat-inline-code:focus-visible {
+  outline: none;
+}
+
+.rk-chat-inline-code:focus-visible code {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.rk-chat-inline-code[data-copied] code {
+  border-color: color-mix(in srgb, var(--link) 35%, transparent);
+  color: var(--link);
+}
+
+.rk-chat-inline-code[data-copied]::after {
+  content: "✓";
+  margin-inline-start: 0.2em;
+  color: var(--link);
+  font-size: 0.85em;
+  font-weight: 600;
+}
+
 .rk-chat-markdown pre {
   max-width: 100%;
   overflow-x: auto;
@@ -225,6 +266,117 @@
 .rk-chat-markdown-pre-wrap {
   position: relative;
   margin: 0.65em 0;
+}
+
+.rk-chat-markdown-pre-wrap[data-tools] pre {
+  padding-right: 4.5em;
+}
+
+.rk-chat-markdown-pre-wrap[data-collapsed="true"] pre {
+  max-height: 16rem;
+  overflow-y: hidden;
+}
+
+.rk-chat-markdown-pre-wrap[data-collapsed="true"]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 4.6rem;
+  border-radius: 0 0 0.75em 0.75em;
+  background: linear-gradient(to bottom, transparent, var(--secondary));
+  pointer-events: none;
+}
+
+.rk-chat-markdown-pre-wrap[data-wrapped="true"] pre code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.rk-chat-markdown-pre-tools {
+  position: absolute;
+  top: 0.45em;
+  right: 0.45em;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.25em;
+}
+
+.rk-chat-markdown-pre-tools .rk-chat-markdown-copy {
+  position: static;
+}
+
+.rk-chat-markdown-lang {
+  position: absolute;
+  top: 0.55em;
+  left: 0.9em;
+  z-index: 1;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 0.72em;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  pointer-events: none;
+}
+
+.rk-chat-markdown-lang::before {
+  content: attr(data-language);
+}
+
+.rk-chat-markdown-tool {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75em;
+  height: 1.75em;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 0.4em;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.rk-chat-markdown-tool:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.rk-chat-markdown-tool[aria-pressed="true"] {
+  border-color: var(--link);
+  color: var(--link);
+}
+
+.rk-chat-markdown-tool:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.rk-chat-markdown-expand {
+  position: absolute;
+  left: 50%;
+  bottom: 0.45em;
+  z-index: 2;
+  transform: translateX(-50%);
+  padding: 0.15em 0.75em;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 0.78em;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.rk-chat-markdown-expand:hover {
+  background: var(--accent);
+}
+
+.rk-chat-markdown-expand:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
 }
 
 /* A text fence reads as prose: the body font and wrapped lines on the code card, each line taking
@@ -273,18 +425,12 @@
   justify-content: center;
   width: 1.75em;
   height: 1.75em;
+  padding: 0;
   border: 1px solid var(--border);
   border-radius: 0.4em;
   background: var(--muted);
   color: var(--muted-foreground);
-  opacity: 0;
-  transition: opacity 0.12s;
   cursor: pointer;
-}
-
-.rk-chat-markdown-pre-wrap:hover .rk-chat-markdown-copy,
-.rk-chat-markdown-copy:focus-visible {
-  opacity: 1;
 }
 
 .rk-chat-markdown-copy:hover {

@@ -886,16 +886,17 @@ export const Transcript = memo(function Transcript({
       <Button
         ref={jumpButtonRef}
         variant="floating"
-        size="icon-lg"
+        size="sm"
         aria-label={t`Jump to latest`}
         aria-hidden={atEnd}
         tabIndex={atEnd ? -1 : 0}
         onClick={jumpToLatest}
-        className={`absolute bottom-11 left-1/2 z-20 -translate-x-1/2 shadow-md transition-[opacity,transform,background-color] duration-200 ease-[cubic-bezier(.22,1,.36,1)] motion-reduce:transition-none ${
+        className={`absolute bottom-11 left-1/2 z-20 -translate-x-1/2 gap-1.5 px-3.5 text-body-sm shadow-md transition-[opacity,transform,background-color] duration-200 ease-[cubic-bezier(.22,1,.36,1)] motion-reduce:transition-none ${
           atEnd ? "pointer-events-none translate-y-2 opacity-0" : "translate-y-0 opacity-100"
         }`}
       >
         <ArrowDown strokeWidth={1.8} className="size-[17px]" />
+        <span>{t`Jump to latest`}</span>
       </Button>
     </div>
   );

@@ -1,11 +1,14 @@
 import type { ReactNode } from "react";
-import { createContext, useContext, useMemo } from "react";
+import { createContext, useContext, useMemo, useState } from "react";
+import { markdownLinkSite } from "./markdown";
 
 type MarkdownLinkCopy = {
   title: string;
   cancel: string;
   open: string;
   alwaysOpen: (site: string) => string;
+  /** Trust a site until the app window closes. */
+  sessionOpen: (site: string) => string;
 };
 
 const defaultMarkdownLinkCopy: MarkdownLinkCopy = {
@@ -13,6 +16,7 @@ const defaultMarkdownLinkCopy: MarkdownLinkCopy = {
   cancel: "Cancel",
   open: "Open",
   alwaysOpen: (site) => `Always open ${site}`,
+  sessionOpen: (site) => `Allow ${site} for this session`,
 };
 
 type MarkdownLinkTrust = {
@@ -20,11 +24,17 @@ type MarkdownLinkTrust = {
   sites: readonly string[];
   /** Saves a link's site as trusted; null where the app cannot. A failed save is ignored. */
   trust: ((url: string) => void) | null;
+  /** Trusts a link's site for this app session, without saving it. */
+  trustSession: ((url: string) => void) | null;
 };
 
 const CopyContext = createContext<MarkdownLinkCopy>(defaultMarkdownLinkCopy);
 const OriginContext = createContext<string | null>(null);
-const TrustContext = createContext<MarkdownLinkTrust>({ sites: [], trust: null });
+const TrustContext = createContext<MarkdownLinkTrust>({
+  sites: [],
+  trust: null,
+  trustSession: null,
+});
 
 export function MarkdownLinkPromptProvider({
   copy = defaultMarkdownLinkCopy,
@@ -40,9 +50,12 @@ export function MarkdownLinkPromptProvider({
   trustSite?: (url: string) => unknown;
   children: ReactNode;
 }) {
+  const [sessionSites, setSessionSites] = useState<readonly string[]>([]);
   const trust = useMemo<MarkdownLinkTrust>(
     () => ({
-      sites: trustedSites,
+      sites: sessionSites.length
+        ? Array.from(new Set([...trustedSites, ...sessionSites]))
+        : trustedSites,
       trust: trustSite
         ? (url) => {
             // The link opens either way; a site that failed to save asks again next time.
@@ -51,8 +64,13 @@ export function MarkdownLinkPromptProvider({
               .catch(() => undefined);
           }
         : null,
+      trustSession: (url) => {
+        const site = markdownLinkSite(url);
+        if (site)
+          setSessionSites((current) => (current.includes(site) ? current : [...current, site]));
+      },
     }),
-    [trustedSites, trustSite],
+    [sessionSites, trustedSites, trustSite],
   );
   return (
     <CopyContext.Provider value={copy}>

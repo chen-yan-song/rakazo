@@ -23,7 +23,8 @@ import { skippedImageLabel } from "@rakazo/i18n/image-skip";
 import { restockNotifyText } from "@rakazo/i18n/restock-notify";
 import { BotAvatar, cn, resolvePersonaColorDef } from "@rakazo/ui-web";
 import { UserRound } from "lucide-react";
-import { memo, useCallback, useMemo } from "react";
+import type { ComponentProps } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { CollaborationMarker } from "../../../components/ai/CollaborationMarker";
 import { BuiCard } from "../../../components/ai/primitives";
 import { ComputerCard } from "../../../components/computers/ComputerCard";
@@ -72,6 +73,59 @@ import {
 import { MessageHoverActions } from "./message-hover-actions";
 import { ProductsBlockView } from "./products-block";
 import { RoutineEventRow } from "./routine-event-row";
+
+const LONG_REPLY_CHARS = 1500;
+const LONG_REPLY_LINES = 28;
+
+function isLongReply(text: string) {
+  return text.length > LONG_REPLY_CHARS || text.split("\n").length > LONG_REPLY_LINES;
+}
+
+/** A finished long reply folds to a readable height with a Show more button; a live one stays open. */
+function BotMarkdown({
+  text,
+  streaming = false,
+  renderMention,
+  onOpenPage,
+}: {
+  text: string;
+  streaming?: boolean;
+  renderMention: ComponentProps<typeof ChatMarkdown>["renderMention"];
+  onOpenPage: ComponentProps<typeof ChatMarkdown>["onOpenPage"];
+}) {
+  const { t } = useLingui();
+  const [expanded, setExpanded] = useState(streaming);
+  useEffect(() => {
+    if (streaming) setExpanded(true);
+  }, [streaming]);
+  const collapsible = !streaming && isLongReply(text);
+  const collapsed = collapsible && !expanded;
+  return (
+    <>
+      <div
+        className={collapsed ? "relative max-h-[26rem] overflow-hidden" : undefined}
+        data-collapsed={collapsed || undefined}
+      >
+        <ChatMarkdown streaming={streaming} renderMention={renderMention} onOpenPage={onOpenPage}>
+          {text}
+        </ChatMarkdown>
+        {collapsed ? (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-background to-transparent" />
+        ) : null}
+      </div>
+      {collapsible ? (
+        <button
+          type="button"
+          className="mt-1 inline-flex items-center rounded-md py-0.5 text-body-sm font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded ? t`Show less` : t`Show more`}
+        </button>
+      ) : null}
+    </>
+  );
+}
 
 export const MessageView = memo(function MessageView({
   artifactTarget,
@@ -344,6 +398,7 @@ export const MessageView = memo(function MessageView({
                       live={isLive}
                       stepCount={toolStepCount(block.steps)}
                       durationMs={block.durationMs}
+                      currentStep={isLive ? block.steps.at(-1)?.label : undefined}
                     >
                       <ToolSteps
                         steps={block.steps}
@@ -359,13 +414,12 @@ export const MessageView = memo(function MessageView({
                       key={i}
                       data-quote-message-id={block.kind === "text" ? quoteMessageId : undefined}
                     >
-                      <ChatMarkdown
+                      <BotMarkdown
+                        text={block.text}
                         streaming={block.kind === "progress"}
                         renderMention={renderMention}
                         onOpenPage={openPage}
-                      >
-                        {block.text}
-                      </ChatMarkdown>
+                      />
                     </div>
                   );
                 }
@@ -486,9 +540,12 @@ export const MessageView = memo(function MessageView({
                   className="max-w-full text-body-lg text-foreground"
                   dir="auto"
                 >
-                  <ChatMarkdown streaming renderMention={renderMention} onOpenPage={openPage}>
-                    {block.text}
-                  </ChatMarkdown>
+                  <BotMarkdown
+                    text={block.text}
+                    streaming
+                    renderMention={renderMention}
+                    onOpenPage={openPage}
+                  />
                 </div>
               </div>
             );
@@ -731,9 +788,11 @@ export const MessageView = memo(function MessageView({
                   dir="auto"
                 >
                   <div data-quote-message-id={quoteMessageId}>
-                    <ChatMarkdown renderMention={renderMention} onOpenPage={openPage}>
-                      {block.text}
-                    </ChatMarkdown>
+                    <BotMarkdown
+                      text={block.text}
+                      renderMention={renderMention}
+                      onOpenPage={openPage}
+                    />
                   </div>
                 </div>
                 {i === hoverAnchorIndex ? hoverActions : null}

@@ -14,6 +14,7 @@ export function MarkdownLinkPrompt({ children }: { children: ReactNode }) {
       cancel: t`Cancel`,
       open: t`Open`,
       alwaysOpen: (site: string) => t`Always open ${site}`,
+      sessionOpen: (site: string) => t`Allow ${site} for this session`,
     }),
     [t],
   );
