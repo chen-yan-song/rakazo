@@ -79,6 +79,13 @@ contextBridge.exposeInMainWorld("rakazoDesktop", {
   locale: {
     set: (locale) => ipcRenderer.invoke("desktop.locale.set", locale),
   },
+  localFile: {
+    readPreview: (filePath) => ipcRenderer.invoke("desktop.localFile.readPreview", filePath),
+    open: (filePath) => ipcRenderer.invoke("desktop.localFile.open", filePath),
+    reveal: (filePath) => ipcRenderer.invoke("desktop.localFile.reveal", filePath),
+    openInEditor: (filePath, line, column) =>
+      ipcRenderer.invoke("desktop.localFile.openInEditor", filePath, line, column),
+  },
   menu: {
     onCommand: (listener) => {
       // The IpcRendererEvent stays in the preload: the renderer only sees the command.

@@ -97,6 +97,24 @@ export const ipcChannels = {
     appPage<NonNullable<Desktop["device"]["setBrowserEgress"]>>(null),
   "desktop.device.state": appPage<Desktop["device"]["state"]>(null),
   "desktop.locale.set": appPage<Desktop["locale"]["set"]>(undefined),
+  "desktop.localFile.open": appPage<Desktop["localFile"]["open"]>({
+    ok: false,
+    error: "无权限操作本地文件",
+  }),
+  "desktop.localFile.openInEditor": appPage<Desktop["localFile"]["openInEditor"]>({
+    ok: false,
+    error: "无权限操作本地文件",
+  }),
+  "desktop.localFile.readPreview": appPage<Desktop["localFile"]["readPreview"]>({
+    ok: false,
+    path: "",
+    reason: "permission_denied",
+    message: "无权限访问本地文件",
+  }),
+  "desktop.localFile.reveal": appPage<Desktop["localFile"]["reveal"]>({
+    ok: false,
+    error: "无权限操作本地文件",
+  }),
   "desktop.mcpBrowser.clear": appPage<Desktop["mcpBrowser"]["clear"]>(REJECTS),
   "desktop.monitoring.enabled": appPage<Desktop["monitoring"]["enabled"]>(false),
   "desktop.oauth.cancel": appPage<NonNullable<Desktop["oauth"]["cancel"]>>(undefined),

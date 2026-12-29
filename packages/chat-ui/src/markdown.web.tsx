@@ -38,6 +38,14 @@ import {
   useCopyText,
 } from "@rakazo/ui-web";
 import { CheckIcon, CopyIcon, GlobeIcon, ImageIcon } from "./icons";
+import type { LocalFileTarget } from "./local-links";
+import {
+  isSuspiciousExternalUrl,
+  parseInlineCodeTarget,
+  parseLocalFileTarget,
+  parseMarkdownFileHref,
+  remarkLocalFileAndUrlLinks,
+} from "./local-links";
 import type { ChatMarkdownProps } from "./markdown";
 import {
   closeUnterminatedFence,
@@ -62,6 +70,7 @@ import {
 } from "./markdown";
 import { useMarkdownCopy } from "./markdown-copy";
 import { useMarkdownLinkCopy, useMarkdownLinkTrust } from "./markdown-link-prompt";
+import { useLocalFileOpener } from "./markdown-local-file";
 import { chatMathSyntax, rehypeDisplayMath } from "./markdown-math";
 import { MarkdownMath } from "./markdown-math.web";
 import { MarkdownTable, MarkdownTableSourceContext } from "./markdown-table";
@@ -258,6 +267,141 @@ function InlineCode({
   );
 }
 
+function LocalFileGlyph() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M14 2v6h6M8 13h8M8 17h5"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/** 本地文件行内胶囊：点击默认在右侧分屏抽屉中预览，划选文本时不误触。 */
+function LocalFileChip({ target, children }: { target: LocalFileTarget; children?: ReactNode }) {
+  const opener = useLocalFileOpener();
+  const [, copyText, copyFailed, resetCopy, failedText] = useCopyText();
+  const locationText = target.line
+    ? `:${target.line}${target.endLine && target.endLine > target.line ? `-${target.endLine}` : ""}`
+    : "";
+  const label = children ?? target.displayName;
+  return (
+    <>
+      <button
+        type="button"
+        className="rk-chat-local-file-chip"
+        data-local-file-path={target.path}
+        title={`${target.path}${locationText}`}
+        onClick={() => {
+          if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
+          if (opener) {
+            opener.onPreview(target);
+          } else {
+            void copyText(target.path);
+          }
+        }}
+      >
+        <span className="rk-chat-local-file-chip-icon" aria-hidden="true">
+          <LocalFileGlyph />
+        </span>
+        <span className="rk-chat-local-file-chip-label">{label}</span>
+        {children === undefined && locationText ? (
+          <span className="rk-chat-local-file-chip-line">{locationText}</span>
+        ) : null}
+      </button>
+      <CopyTextFallback
+        open={copyFailed}
+        onOpenChange={resetCopy}
+        text={failedText}
+        label={target.displayName}
+      />
+    </>
+  );
+}
+
+/** 右侧本地文件预览抽屉复用的代码高亮视图，支持行号列与目标行高亮滚动。 */
+export function HighlightedCodePreview({
+  code,
+  language,
+  highlightLine,
+  highlightEndLine,
+}: {
+  code: string;
+  language?: string;
+  highlightLine?: number;
+  highlightEndLine?: number;
+}) {
+  const targetRowRef = useRef<HTMLDivElement>(null);
+  const resolvedLang = language ? (prismLanguage(language) ?? "typescript") : "typescript";
+  const rangeEnd =
+    highlightLine && highlightEndLine && highlightEndLine >= highlightLine
+      ? highlightEndLine
+      : highlightLine;
+
+  useEffect(() => {
+    if (!highlightLine || !targetRowRef.current) return;
+    targetRowRef.current.scrollIntoView?.({ block: "center" });
+  }, [code, highlightLine]);
+
+  return (
+    <div className="rk-chat-code-preview">
+      <Highlight code={code} language={resolvedLang} theme={CODE_THEME}>
+        {({ tokens, getLineProps, getTokenProps }) => (
+          <pre className="rk-chat-code-preview-pre">
+            <code>
+              {tokens.map((line, index) => {
+                const lineNumber = index + 1;
+                const isTargetStart = highlightLine === lineNumber;
+                const isHighlighted =
+                  highlightLine !== undefined &&
+                  rangeEnd !== undefined &&
+                  lineNumber >= highlightLine &&
+                  lineNumber <= rangeEnd;
+                const blank =
+                  line.length === 1 &&
+                  (line[0]?.content === "\n" ||
+                    (line[0] as { empty?: boolean } | undefined)?.empty === true);
+                const lineProps = getLineProps({ line });
+                return (
+                  <div
+                    key={lineNumber}
+                    ref={isTargetStart ? targetRowRef : undefined}
+                    {...lineProps}
+                    data-highlighted={isHighlighted || undefined}
+                    className={`rk-chat-code-preview-row ${lineProps.className ?? ""}`}
+                  >
+                    <span className="rk-chat-code-preview-gutter" aria-hidden="true">
+                      {lineNumber}
+                    </span>
+                    <span className="rk-chat-code-preview-text">
+                      {blank
+                        ? "\n"
+                        : line.map((token, tokenIndex) => (
+                            <span {...getTokenProps({ token })} key={tokenIndex} />
+                          ))}
+                    </span>
+                  </div>
+                );
+              })}
+            </code>
+          </pre>
+        )}
+      </Highlight>
+    </div>
+  );
+}
+
 function MarkdownCode({
   node,
   className,
@@ -267,6 +411,7 @@ function MarkdownCode({
   const insidePre = useContext(InsideCodeBlockContext);
   // A clickable chip inside a link would nest two controls; keep the link's code plain.
   const enclosingLink = useContext(InsideLinkContext);
+  const copy = useMarkdownCopy();
   if (insidePre || enclosingLink !== false) {
     return (
       <code className={className} {...props}>
@@ -281,6 +426,20 @@ function MarkdownCode({
         {children}
       </code>
     );
+  }
+  const inlineTarget = parseInlineCodeTarget(source);
+  if (inlineTarget?.kind === "url") {
+    return (
+      <span className="rk-chat-inline-url-group">
+        <WebsiteLink href={inlineTarget.href}>
+          {linkLabel(source.trim(), inlineTarget.href)}
+        </WebsiteLink>
+        <CopyButton read={() => inlineTarget.href} label={copy.copyCode} />
+      </span>
+    );
+  }
+  if (inlineTarget?.kind === "localFile") {
+    return <LocalFileChip target={inlineTarget.target} />;
   }
   return (
     <InlineCode source={source} className={className} codeProps={props}>
@@ -509,14 +668,28 @@ function pageOrigin() {
   return origin && origin !== "null" ? origin : null;
 }
 
+function shouldPromptExternalLink(
+  destination: string,
+  trustedSites: readonly string[],
+  confirmExternalLinks: boolean,
+) {
+  if (!markdownLinkNeedsPrompt(destination, pageOrigin(), trustedSites)) return false;
+  // 桌面端默认直接打开常规外链，仅在检测到明显伪装特征时弹窗确认
+  if (!confirmExternalLinks) return isSuspiciousExternalUrl(destination);
+  return true;
+}
+
 function holdExternalLink(
   event: MouseEvent<HTMLAnchorElement>,
   request: (url: string) => void,
   trustedSites: readonly string[],
+  confirmExternalLinks: boolean,
 ) {
   if (event.button !== 0 && event.button !== 1) return;
   const destination = event.currentTarget.href;
-  if (!destination || !markdownLinkNeedsPrompt(destination, pageOrigin(), trustedSites)) return;
+  if (!destination || !shouldPromptExternalLink(destination, trustedSites, confirmExternalLinks)) {
+    return;
+  }
   event.preventDefault();
   request(destination);
 }
@@ -609,13 +782,13 @@ function useExternalLinkConfirm() {
 /** Opens a link the way a chat link opens: through the prompt unless it is in-app or trusted. */
 export function useExternalLinkOpener(): { open: (url: string) => void; dialog: ReactNode } {
   const { request, dialog } = useExternalLinkConfirm();
-  const { sites } = useMarkdownLinkTrust();
+  const { sites, confirmExternalLinks } = useMarkdownLinkTrust();
   const open = useCallback(
     (url: string) => {
-      if (markdownLinkNeedsPrompt(url, pageOrigin(), sites)) request(url);
+      if (shouldPromptExternalLink(url, sites, confirmExternalLinks)) request(url);
       else openExternalLink(url);
     },
-    [request, sites],
+    [confirmExternalLinks, request, sites],
   );
   return { open, dialog };
 }
@@ -646,7 +819,7 @@ export function useLinkPrompt(container: RefObject<HTMLElement | null>): ReactNo
 
 function ConfirmableAnchor({ href, title, ...props }: React.ComponentPropsWithoutRef<"a">) {
   const request = useContext(ConfirmLinkContext);
-  const { sites } = useMarkdownLinkTrust();
+  const { sites, confirmExternalLinks } = useMarkdownLinkTrust();
   return (
     <a
       {...props}
@@ -654,8 +827,8 @@ function ConfirmableAnchor({ href, title, ...props }: React.ComponentPropsWithou
       title={title ?? href}
       target="_blank"
       rel="noreferrer noopener"
-      onClick={(event) => holdExternalLink(event, request, sites)}
-      onAuxClick={(event) => holdExternalLink(event, request, sites)}
+      onClick={(event) => holdExternalLink(event, request, sites, confirmExternalLinks)}
+      onAuxClick={(event) => holdExternalLink(event, request, sites, confirmExternalLinks)}
     />
   );
 }
@@ -867,6 +1040,17 @@ function MarkdownAnchor({
   const loadRemote = useContext(RemoteImagesContext);
   const { renderMention, onOpenPage: openPage } = useContext(InlineChipsContext);
   const href = typeof props.href === "string" ? props.href : "";
+  const localFile = parseMarkdownFileHref(href);
+  if (localFile) {
+    const rawLabel = hastText(node);
+    const matchesRawPath =
+      rawLabel && parseLocalFileTarget(rawLabel, { allowRelative: true })?.path === localFile.path;
+    return (
+      <LocalFileChip target={localFile}>
+        {matchesRawPath ? undefined : props.children}
+      </LocalFileChip>
+    );
+  }
   const pageId = markdownPageId(href);
   if (pageId) {
     return (
@@ -1055,7 +1239,12 @@ export function LinkifiedText({
   );
 }
 
-const remarkPlugins: PluggableList = [remarkGfm, ...chatMathSyntax, remarkBreaks];
+const remarkPlugins: PluggableList = [
+  remarkGfm,
+  remarkLocalFileAndUrlLinks,
+  ...chatMathSyntax,
+  remarkBreaks,
+];
 const blockParser = unified().use(remarkParse).use(remarkPlugins);
 
 export function withBlockMentions(
@@ -1069,7 +1258,10 @@ const rehypePlugins = [preserveSkippedTableText, rehypeDisplayMath, setMarkdownD
 
 // MarkdownImage decides what an image source may do, so it receives the source as written.
 function urlTransform(url: string, key: string) {
-  return key === "src" || markdownMentionId(url) || markdownPageId(url)
+  return key === "src" ||
+    markdownMentionId(url) ||
+    markdownPageId(url) ||
+    parseMarkdownFileHref(url)
     ? url
     : (sanitizeMarkdownUrl(url, true) ?? "");
 }
@@ -1226,6 +1418,14 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   );
 });
 
+export type { LocalFileTarget } from "./local-links";
+export {
+  isAllowedAppProtocolUrl,
+  isSuspiciousExternalUrl,
+  parseLocalFileTarget,
+  parseMarkdownFileHref,
+  resolveWorkspaceRelativePath,
+} from "./local-links";
 export type { ChatMarkdownProps, LinkFavicons } from "./markdown";
 export {
   LinkFaviconsContext,
@@ -1237,3 +1437,5 @@ export {
 export type { MarkdownCopy } from "./markdown-copy";
 export { defaultMarkdownCopy, MarkdownCopyProvider } from "./markdown-copy";
 export { MarkdownLinkPromptProvider } from "./markdown-link-prompt";
+export type { LocalFileOpener } from "./markdown-local-file";
+export { LocalFileOpenerProvider, useLocalFileOpener } from "./markdown-local-file";

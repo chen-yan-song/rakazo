@@ -38,7 +38,9 @@ async function render(userId: string | null) {
         <QueryUserProvider value={userId}>
           <MarkdownLinkPrompt>
             <ChatMarkdown>
-              {"[Docs](https://docs.example.test/a) [Blog](https://blog.example.test/b)"}
+              {
+                "[Docs](https://docs.example.test/a) [Suspicious](https://github.com@evil.test/login) [Suspicious2](https://user:pass@evil.test/b)"
+              }
             </ChatMarkdown>
           </MarkdownLinkPrompt>
         </QueryUserProvider>
@@ -60,42 +62,53 @@ async function render(userId: string | null) {
   };
 }
 
-it("trusts a site from the prompt, then opens its links directly", async () => {
-  const open = vi.spyOn(window, "open").mockReturnValue(null);
+it("常规外链默认直接放行，不弹出确认框", async () => {
   rpcMock.trustedLinkSites.list.mockResolvedValue([]);
-  rpcMock.trustedLinkSites.trust.mockResolvedValue({ site: "example.test" });
   const view = await render("user-1");
   await vi.waitFor(() => expect(rpcMock.trustedLinkSites.list).toHaveBeenCalled());
 
-  await act(async () => view.links()[0]?.click());
-  await act(async () => view.button("Always open example.test")?.click());
-  expect(open).toHaveBeenCalledWith("https://docs.example.test/a", "_blank", "noopener,noreferrer");
-  expect(rpcMock.trustedLinkSites.trust).toHaveBeenCalledWith({
-    url: "https://docs.example.test/a",
-  });
-
-  // Another page of the same site now skips the prompt.
   let prevented: boolean | undefined;
   const record = (event: MouseEvent) => {
     prevented = event.defaultPrevented;
     event.preventDefault();
   };
   document.addEventListener("click", record);
-  // Query updates reach components on a timer; let the saved site land.
-  await act(flush);
-  await act(async () => view.links()[1]?.click());
+  await act(async () => view.links()[0]?.click());
   expect(prevented).toBe(false);
   expect(document.querySelector("[role='alertdialog']")).toBeNull();
   document.removeEventListener("click", record);
   await view.cleanup();
 });
 
-it("asks without the third button before sign-in", async () => {
-  const view = await render(null);
-  await act(async () => view.links()[0]?.click());
-  expect(view.button("Open")).toBeDefined();
-  expect(document.querySelectorAll("[role='alertdialog'] button")).toHaveLength(2);
-  expect(rpcMock.trustedLinkSites.list).not.toHaveBeenCalled();
-  await act(async () => view.button("Cancel")?.click());
+it("带 @ 认证伪装的可疑外链仍弹窗确认并支持信任", async () => {
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  rpcMock.trustedLinkSites.list.mockResolvedValue([]);
+  rpcMock.trustedLinkSites.trust.mockResolvedValue({ site: "evil.test" });
+  const view = await render("user-1");
+  await vi.waitFor(() => expect(rpcMock.trustedLinkSites.list).toHaveBeenCalled());
+
+  await act(async () => view.links()[1]?.click());
+  expect(document.querySelector("[role='alertdialog']")).not.toBeNull();
+  await act(async () => view.button("Always open evil.test")?.click());
+  expect(open).toHaveBeenCalledWith(
+    "https://github.com@evil.test/login",
+    "_blank",
+    "noopener,noreferrer",
+  );
+  expect(rpcMock.trustedLinkSites.trust).toHaveBeenCalledWith({
+    url: "https://github.com@evil.test/login",
+  });
+
+  await act(flush);
+  let prevented: boolean | undefined;
+  const record = (event: MouseEvent) => {
+    prevented = event.defaultPrevented;
+    event.preventDefault();
+  };
+  document.addEventListener("click", record);
+  await act(async () => view.links()[2]?.click());
+  expect(prevented).toBe(false);
+  expect(document.querySelector("[role='alertdialog']")).toBeNull();
+  document.removeEventListener("click", record);
   await view.cleanup();
 });

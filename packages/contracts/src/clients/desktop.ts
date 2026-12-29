@@ -118,6 +118,63 @@ export interface DesktopRecentBot {
   icon?: string;
 }
 
+export type RakazoDesktopLocalFileKind =
+  | "markdown"
+  | "code"
+  | "text"
+  | "html"
+  | "image"
+  | "pdf"
+  | "directory"
+  | "binary";
+
+export interface RakazoDesktopLocalFileEntry {
+  name: string;
+  path: string;
+  isDirectory: boolean;
+  size: number;
+}
+
+export type RakazoDesktopLocalFilePreview =
+  | {
+      ok: true;
+      path: string;
+      name: string;
+      kind: RakazoDesktopLocalFileKind;
+      mimeType: string;
+      size: number;
+      text?: string;
+      base64?: string;
+      entries?: RakazoDesktopLocalFileEntry[];
+      truncated?: boolean;
+      executable?: boolean;
+    }
+  | {
+      ok: false;
+      path: string;
+      reason: "not_found" | "too_large" | "permission_denied" | "invalid_path" | "error";
+      message: string;
+      parentPath?: string;
+    };
+
+export interface RakazoDesktopLocalFileActionResult {
+  ok: boolean;
+  error?: string;
+  /** 可执行文件禁止直接运行，已转为在文件管理器中定位显示 */
+  revealedInstead?: boolean;
+}
+
+export interface RakazoDesktopLocalFile {
+  readPreview: (filePath: string) => Promise<RakazoDesktopLocalFilePreview>;
+  open: (filePath: string) => Promise<RakazoDesktopLocalFileActionResult>;
+  reveal: (filePath: string) => Promise<RakazoDesktopLocalFileActionResult>;
+  openInEditor: (
+    filePath: string,
+    line?: number,
+    column?: number,
+  ) => Promise<RakazoDesktopLocalFileActionResult>;
+}
+
 export interface RakazoDesktop {
   /** Optional for older desktop releases. Returns false when the native write is refused. */
   clipboard?: {
@@ -164,6 +221,8 @@ export interface RakazoDesktop {
   monitoring?: {
     enabled: () => Promise<boolean>;
   };
+  /** 本地文件只读预览与系统打开能力；旧版桌面端可能未提供 */
+  localFile?: RakazoDesktopLocalFile;
   /** Optional for compatibility with older desktop releases. */
   locale?: {
     /** The language the page shows, so the app's own menus, dialogs and setup window follow it. */

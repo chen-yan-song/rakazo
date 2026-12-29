@@ -59,6 +59,7 @@ import {
   showSetupWindow,
 } from "./setup/setup-window.js";
 import { createClipboardHandler } from "./system/clipboard.js";
+import { registerLocalFileIpc } from "./system/local-file.js";
 import {
   configureDesktopMonitoring,
   desktopReportsErrors,
@@ -882,6 +883,7 @@ app.whenReady().then(async () => {
     createClipboardHandler(permissionTarget, (text) => clipboard.writeText(text)),
   );
   handleIpc("desktop.passkeys.rpIds", () => passkeyRpIds);
+  registerLocalFileIpc();
   registerPhoneAccessIpc(userStackDir);
   registerPageApps(userDataDir);
   handleIpc("desktop.monitoring.enabled", () => reportsErrors);

@@ -19,7 +19,12 @@ export function MarkdownLinkPrompt({ children }: { children: ReactNode }) {
     [t],
   );
   return (
-    <MarkdownLinkPromptProvider copy={copy} trustedSites={sites} trustSite={trust}>
+    <MarkdownLinkPromptProvider
+      copy={copy}
+      trustedSites={sites}
+      trustSite={trust}
+      confirmExternalLinks={false}
+    >
       {children}
     </MarkdownLinkPromptProvider>
   );

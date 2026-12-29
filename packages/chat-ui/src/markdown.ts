@@ -237,7 +237,21 @@ const plainTextLinkify: ExplicitLinkify = new LinkifyIt();
 applyExplicitLinkRules(plainTextLinkify);
 
 const protocolPattern = /^([a-z][a-z\d+.-]*):/i;
-const safeProtocols = new Set(["http", "https", "mailto", "tel"]);
+// 放行网页与常用本机桌面应用协议，仍拦截 file: / javascript: / data:
+const safeProtocols = new Set([
+  "http",
+  "https",
+  "mailto",
+  "tel",
+  "cursor",
+  "vscode",
+  "vscode-insiders",
+  "obsidian",
+  "lark",
+  "feishu",
+  "dingtalk",
+  "notion",
+]);
 
 export type PlainTextPart =
   | { type: "text"; value: string }

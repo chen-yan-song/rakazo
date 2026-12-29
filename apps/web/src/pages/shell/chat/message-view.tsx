@@ -31,6 +31,7 @@ import { ComputerCard } from "../../../components/computers/ComputerCard";
 import { ArtifactFileCard } from "../../../components/messages/ArtifactFileCard";
 import { AskCard } from "../../../components/messages/AskCard";
 import { CloudAgentCard } from "../../../components/messages/CloudAgentCard";
+import { LocalFileWorkspaceScope } from "../../../components/messages/LocalFilePreviewProvider";
 import { McpAppCard } from "../../../components/messages/McpAppCard";
 import { OutgoingDraftCard } from "../../../components/messages/OutgoingDraftCard";
 import { SubagentCard } from "../../../components/messages/SubagentCard";
@@ -367,21 +368,22 @@ export const MessageView = memo(function MessageView({
       />
     </>
   );
+  const workspaceBotId = "botId" in artifactTarget ? artifactTarget.botId : message.botId;
   if (isNarration) {
     if (visibleNarrationBlocks.length === 0) return null;
     if (isToolOnlyNarration(message.blocks, showToolActivity)) {
       return (
-        <>
+        <LocalFileWorkspaceScope botId={workspaceBotId} rpc={rpc}>
           {messageContext}
           <div className="relative">
             <ToolOnlyNarration blocks={visibleNarrationBlocks} live={isLive} />
             {hoverActions}
           </div>
-        </>
+        </LocalFileWorkspaceScope>
       );
     }
     return (
-      <>
+      <LocalFileWorkspaceScope botId={workspaceBotId} rpc={rpc}>
         {messageContext}
         <div className="relative w-fit max-w-full [@media(hover:none)]:w-full">
           <div className="flex w-fit max-w-full justify-start [@media(hover:none)]:w-full">
@@ -430,11 +432,11 @@ export const MessageView = memo(function MessageView({
           {hoverActions}
         </div>
         {pageCards}
-      </>
+      </LocalFileWorkspaceScope>
     );
   }
   return (
-    <>
+    <LocalFileWorkspaceScope botId={workspaceBotId} rpc={rpc}>
       {messageContext}
       <div
         className={cn(
@@ -871,7 +873,7 @@ export const MessageView = memo(function MessageView({
         {hoverAnchorIndex === -1 && !quotesOnly ? hoverActions : null}
       </div>
       {pageCards}
-    </>
+    </LocalFileWorkspaceScope>
   );
 });
 

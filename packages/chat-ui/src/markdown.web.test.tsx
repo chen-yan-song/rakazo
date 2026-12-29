@@ -402,7 +402,6 @@ describe("web markdown website links", () => {
         "[docs](/docs)",
         "[top](#top)",
         "[bad](javascript:alert(1))",
-        "`https://icon-g.example.test/in-code`",
         "[![badge](data:image/png;base64,iVBORw0KGgo=)](https://icon-g.example.test/badge)",
         "[![build](https://badge.example.test/b.svg)](https://icon-g.example.test/ci)",
       ].join("\n\n"),
@@ -410,6 +409,18 @@ describe("web markdown website links", () => {
     );
     expect(view.container.querySelector(".rk-chat-link-tile")).toBeNull();
     expect(load).not.toHaveBeenCalled();
+    await view.cleanup();
+  });
+
+  it("renders inline-code URLs as clickable website links with a copy button", async () => {
+    const view = await renderLinks("`https://icon-g.example.test/in-code`", {
+      load: vi.fn(async () => ({ icon: null })),
+    });
+    const link = view.container.querySelector<HTMLAnchorElement>("a.rk-chat-link");
+    expect(link?.href).toBe("https://icon-g.example.test/in-code");
+    expect(
+      view.container.querySelector(".rk-chat-inline-url-group .rk-chat-markdown-copy"),
+    ).not.toBeNull();
     await view.cleanup();
   });
 

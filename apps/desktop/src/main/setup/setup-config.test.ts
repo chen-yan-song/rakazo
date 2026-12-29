@@ -315,7 +315,7 @@ describe("remote-content isolation", () => {
     expect(sessionPartitionForServerUrl("data:text/html,fixture")).toBeNull();
   });
 
-  it("opens only web URLs and strict E.164 SMS drafts outside Electron", () => {
+  it("opens only web URLs, allowlisted app protocols and strict E.164 SMS drafts outside Electron", () => {
     expect(safeExternalUrl("https://example.com/docs")).toBe("https://example.com/docs");
     expect(safeExternalUrl("http://192.168.1.20:3100/docs")).toBe("http://192.168.1.20:3100/docs");
     expect(safeExternalUrl("sms:+15550001111?&body=ABCD-2345")).toBe(
@@ -323,7 +323,17 @@ describe("remote-content isolation", () => {
     );
     expect(safeExternalUrl("sms:+15550001111?&body=bad;arg")).toBeNull();
     expect(safeExternalUrl("sms://evil.example.com")).toBeNull();
-    expect(safeExternalUrl("mailto:person@example.com")).toBeNull();
+    expect(safeExternalUrl("mailto:person@example.com")).toBe("mailto:person@example.com");
+    expect(safeExternalUrl("cursor://file/Users/dev/app.ts:42")).toBe(
+      "cursor://file/Users/dev/app.ts:42",
+    );
+    expect(safeExternalUrl("vscode://file/Users/dev/app.ts:10")).toBe(
+      "vscode://file/Users/dev/app.ts:10",
+    );
+    expect(safeExternalUrl("lark://applink.feishu.cn/client/chat")).toBe(
+      "lark://applink.feishu.cn/client/chat",
+    );
+    expect(safeExternalUrl("javascript:alert(1)")).toBeNull();
     expect(safeExternalUrl("file:///etc/passwd")).toBeNull();
   });
 });

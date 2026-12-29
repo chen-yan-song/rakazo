@@ -22,6 +22,8 @@ const defaultMarkdownLinkCopy: MarkdownLinkCopy = {
 type MarkdownLinkTrust = {
   /** Sites the reader opens without the prompt. */
   sites: readonly string[];
+  /** 是否对所有非信任外链弹出确认框；设为 false 时仅拦截可疑链接 */
+  confirmExternalLinks: boolean;
   /** Saves a link's site as trusted; null where the app cannot. A failed save is ignored. */
   trust: ((url: string) => void) | null;
   /** Trusts a link's site for this app session, without saving it. */
@@ -32,6 +34,7 @@ const CopyContext = createContext<MarkdownLinkCopy>(defaultMarkdownLinkCopy);
 const OriginContext = createContext<string | null>(null);
 const TrustContext = createContext<MarkdownLinkTrust>({
   sites: [],
+  confirmExternalLinks: true,
   trust: null,
   trustSession: null,
 });
@@ -40,12 +43,15 @@ export function MarkdownLinkPromptProvider({
   copy = defaultMarkdownLinkCopy,
   appOrigin = null,
   trustedSites = [],
+  confirmExternalLinks = true,
   trustSite,
   children,
 }: {
   copy?: MarkdownLinkCopy;
   appOrigin?: string | null;
   trustedSites?: readonly string[];
+  /** 是否默认弹窗确认外链；桌面客户端设为 false 后常规外链直接打开 */
+  confirmExternalLinks?: boolean;
   /** Saves the site of a link the reader chose to always open. */
   trustSite?: (url: string) => unknown;
   children: ReactNode;
@@ -56,6 +62,7 @@ export function MarkdownLinkPromptProvider({
       sites: sessionSites.length
         ? Array.from(new Set([...trustedSites, ...sessionSites]))
         : trustedSites,
+      confirmExternalLinks,
       trust: trustSite
         ? (url) => {
             // The link opens either way; a site that failed to save asks again next time.
@@ -70,7 +77,7 @@ export function MarkdownLinkPromptProvider({
           setSessionSites((current) => (current.includes(site) ? current : [...current, site]));
       },
     }),
-    [sessionSites, trustedSites, trustSite],
+    [confirmExternalLinks, sessionSites, trustedSites, trustSite],
   );
   return (
     <CopyContext.Provider value={copy}>

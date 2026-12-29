@@ -231,13 +231,28 @@ export function sessionPartitionForServerUrl(targetUrl: string): string | null {
 
 const SAFE_SMS_URL = /^sms:\+[1-9]\d{6,14}(?:\?&?body=[A-Za-z0-9%._-]+)?$/;
 
-/** External pages and strict E.164 SMS drafts open via the OS, never in a privileged Electron window. */
+// 允许直接通过系统打开的常用桌面应用协议白名单（严禁包含 file: / javascript: / data:）
+const SAFE_APP_PROTOCOLS = new Set([
+  "mailto:",
+  "tel:",
+  "cursor:",
+  "vscode:",
+  "vscode-insiders:",
+  "obsidian:",
+  "lark:",
+  "feishu:",
+  "dingtalk:",
+  "notion:",
+]);
+
+/** 外部网页与白名单应用协议统一交由操作系统处理，绝不在受信任 Electron 窗口内打开。 */
 export function safeExternalUrl(targetUrl: string): string | null {
   if (SAFE_SMS_URL.test(targetUrl)) return targetUrl;
   try {
     const url = new URL(targetUrl);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    return url.toString();
+    if (url.protocol === "http:" || url.protocol === "https:") return url.toString();
+    if (SAFE_APP_PROTOCOLS.has(url.protocol)) return url.toString();
+    return null;
   } catch {
     return null;
   }
