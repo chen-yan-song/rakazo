@@ -430,7 +430,18 @@ function PromptAskCard({
     !block.detail!.includes("\n") &&
     block.detail!.length <= 240;
 
-  return (
+  // 普通提问卡片的 Markdown / 纯文本正文直接放在卡片外作为正常聊天正文展示，避免被 max-h-72 截断出滚动条。
+  const extractQuestionBody =
+    isQuestionAskBlock(block) &&
+    Boolean(block.detail) &&
+    !block.emailEnvelope &&
+    !routineUpdate &&
+    !block.receipt &&
+    !collapsibleDetail &&
+    !block.instructionUpdate &&
+    (askDetailIsMarkdown(block) || block.detailFormat === "text");
+
+  const card = (
     <ChatCard
       data-testid={
         routineUpdate
@@ -571,7 +582,7 @@ function PromptAskCard({
             </CollapsibleContent>
           </Collapsible>
         </div>
-      ) : block.detail ? (
+      ) : block.detail && !extractQuestionBody ? (
         askDetailIsMarkdown(block) ? (
           <div
             data-testid="ask-detail"
@@ -854,6 +865,31 @@ function PromptAskCard({
         </p>
       ) : null}
     </ChatCard>
+  );
+
+  if (!extractQuestionBody || !block.detail) return card;
+
+  return (
+    <div className="space-y-2.5">
+      {askDetailIsMarkdown(block) ? (
+        <div
+          data-testid="ask-detail"
+          dir={detailDirection}
+          className="break-words text-body-lg leading-[1.6] text-foreground"
+        >
+          <ChatMarkdown>{block.detail}</ChatMarkdown>
+        </div>
+      ) : (
+        <pre
+          data-testid="ask-detail"
+          dir={detailDirection}
+          className="whitespace-pre-wrap break-words font-sans text-body-lg leading-[1.6] text-foreground"
+        >
+          {block.detail}
+        </pre>
+      )}
+      {card}
+    </div>
   );
 }
 
