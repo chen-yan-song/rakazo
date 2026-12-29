@@ -389,4 +389,40 @@ describe("ChangesReviewPanel", () => {
       root.unmount();
     }
   });
+
+  it("stays in local view instead of falling back to stale history snapshots when working tree is clean", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ repos: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      flushSync(() =>
+        root.render(
+          <ChangesReviewPanel
+            turns={[
+              {
+                messageId: "old-m",
+                createdAt: "2026-12-29T09:00:00Z",
+                files: [{ path: "src/main.js", additions: 6, deletions: 2, diff: SAMPLE_DIFF }],
+              },
+            ]}
+            projects={["hobbit-omnicenter"]}
+            onClose={() => {}}
+          />,
+        ),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      flushSync(() => {});
+
+      expect(container.querySelector('[data-testid="diff-local-empty"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="diff-review-file"]')).toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+      root.unmount();
+    }
+  });
 });

@@ -471,7 +471,14 @@ export function ChangesReviewPanel({
     null,
   );
   const projectsKey = useMemo(() => projects.join("\0"), [projects]);
-  const userChoseScopeRef = useRef(false);
+  const turnsKey = useMemo(
+    () =>
+      turns
+        .map((turn) => `${turn.messageId}:${turn.files.map((file) => `${file.path}+${file.additions}-${file.deletions}`).join(",")}`)
+        .join("|"),
+    [turns],
+  );
+  const requestSeqRef = useRef(0);
 
   const loadLocalRepos = useCallback(async () => {
     const projectList = projectsKey ? projectsKey.split("\0") : [];
@@ -479,6 +486,7 @@ export function ChangesReviewPanel({
       setLocalRepos([]);
       return;
     }
+    const seq = ++requestSeqRef.current;
     setLocalLoading(true);
     setLocalError(null);
     try {
@@ -489,20 +497,18 @@ export function ChangesReviewPanel({
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = (await response.json()) as { repos?: LocalGitRepoChanges[] };
+      if (seq !== requestSeqRef.current) return;
       const repos = (Array.isArray(data.repos) ? data.repos : []).filter(
         (repo) => repo.files.length > 0,
       );
       setLocalRepos(repos);
-      // 首次打开且未指定轮次时：若无本地改动但有历史轮次改动，自动回退到「全部」避免空屏。
-      if (!activeMessageId && !userChoseScopeRef.current && repos.length === 0 && turns.length > 0) {
-        setScope("all");
-      }
     } catch {
+      if (seq !== requestSeqRef.current) return;
       setLocalError(t`Failed to load local git changes.`);
     } finally {
-      setLocalLoading(false);
+      if (seq === requestSeqRef.current) setLocalLoading(false);
     }
-  }, [activeMessageId, projectsKey, t, turns.length]);
+  }, [projectsKey, t]);
 
   useEffect(() => {
     try {
@@ -513,19 +519,33 @@ export function ChangesReviewPanel({
   }, [splitRatio]);
 
   useEffect(() => {
-    userChoseScopeRef.current = false;
     if (activeMessageId) setScope("turn");
     else if (projectsKey) setScope("local");
     else setScope("all");
   }, [activeMessageId, projectsKey]);
 
-  // 只要对话涉及本地项目，打开面板即实时拉取各项目改动（供角标和「本地仓库」分组视图使用）。
+  // 只要对话涉及本地项目：打开面板、Bot 产出新改动时均实时拉取（不再静默回退到历史快照，避免展示旧 diff）。
   useEffect(() => {
     if (!projectsKey) {
       setLocalRepos([]);
       return;
     }
     void loadLocalRepos();
+  }, [loadLocalRepos, projectsKey, turnsKey]);
+
+  // 切回浏览器窗口或标签页时自动刷新本机实时 diff。
+  useEffect(() => {
+    if (!projectsKey) return;
+    const onFocus = () => void loadLocalRepos();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void loadLocalRepos();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [loadLocalRepos, projectsKey]);
 
   const changedRepos = useMemo(
@@ -717,10 +737,7 @@ export function ChangesReviewPanel({
           {activeMessageId ? (
             <button
               type="button"
-              onClick={() => {
-                userChoseScopeRef.current = true;
-                setScope("turn");
-              }}
+              onClick={() => setScope("turn")}
               className={`cursor-pointer rounded-md px-2 py-0.5 transition-colors ${
                 scope === "turn"
                   ? "bg-background font-medium text-foreground shadow-sm"
@@ -733,10 +750,7 @@ export function ChangesReviewPanel({
           {turns.length > 0 ? (
             <button
               type="button"
-              onClick={() => {
-                userChoseScopeRef.current = true;
-                setScope("all");
-              }}
+              onClick={() => setScope("all")}
               className={`cursor-pointer rounded-md px-2 py-0.5 transition-colors ${
                 scope === "all"
                   ? "bg-background font-medium text-foreground shadow-sm"
@@ -751,8 +765,8 @@ export function ChangesReviewPanel({
               type="button"
               data-testid="diff-scope-local"
               onClick={() => {
-                userChoseScopeRef.current = true;
                 setScope("local");
+                void loadLocalRepos();
               }}
               className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 transition-colors ${
                 scope === "local"
@@ -913,8 +927,21 @@ export function ChangesReviewPanel({
             {localError}
           </div>
         ) : changedRepos.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-border/70 p-6 text-center text-body-sm text-muted-foreground">
-            当前没有待提交的本地改动（lockfile 已自动忽略）。
+          <div
+            data-testid="diff-local-empty"
+            className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border/70 p-6 text-center text-body-sm text-muted-foreground"
+          >
+            <div>当前没有待提交的本地改动（lockfile 已自动忽略）。</div>
+            {turns.length > 0 ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 px-2.5 text-[12px]"
+                onClick={() => setScope("all")}
+              >
+                查看对话历史快照
+              </Button>
+            ) : null}
           </div>
         ) : (
           <div className="space-y-4 pb-4">
@@ -1121,6 +1148,24 @@ export function ChangesReviewPanel({
         </div>
       ) : (
         <div className="space-y-3 pb-4">
+          {projects.length > 0 ? (
+            <div
+              data-testid="diff-history-banner"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200/90"
+            >
+              <span>当前展示对话历史快照，并非磁盘工作区最新实时 diff</span>
+              <button
+                type="button"
+                className="cursor-pointer font-medium text-amber-300 underline underline-offset-2 hover:text-amber-200"
+                onClick={() => {
+                  setScope("local");
+                  void loadLocalRepos();
+                }}
+              >
+                查看实时改动
+              </button>
+            </div>
+          ) : null}
           {historyFiles.map((file) => (
             <DiffFileSection
               key={`${scope}:${activeMessageId ?? "all"}:${file.path}`}
