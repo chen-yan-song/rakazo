@@ -5,7 +5,7 @@ import {
   BOT_DESCRIPTION_MAX_LENGTH,
   BUILTIN_TOOL_NAMES,
 } from "@rakazo/contracts";
-import type { ChatModelChoice } from "@rakazo/core";
+import type { ChatModelChoice, ConnectableCliProvider } from "@rakazo/core";
 import { thinkingLevelLabel } from "@rakazo/i18n/thinking-level";
 import {
   Button,
@@ -109,23 +109,35 @@ export function ModelRow({
   containerRef,
   locked,
   choices,
+  connectProviders,
+  onConnectProvider,
   value,
   onModelChange,
   thinkingOptions,
   thinkingLevel,
   onThinkingLevelChange,
+  disabled,
+  onConnectModel,
+  defaultHint,
 }: {
   ids: string;
   containerRef: RefObject<HTMLDivElement | null>;
   /** The model the Space runs every bot on, shown in place of the bot's own. */
   locked?: string;
   choices: readonly ChatModelChoice[];
+  connectProviders?: readonly ConnectableCliProvider[];
+  onConnectProvider?: (provider: string) => void;
   value: string;
   onModelChange: (key: string) => void;
   thinkingOptions: ThinkingLevel[];
   /** The level in use, the model's default while none is saved. */
   thinkingLevel: ThinkingLevel;
   onThinkingLevelChange: (level: string) => void;
+  disabled?: boolean;
+  /** 打开全局设置 → 模型，连接尚未添加的提供商。 */
+  onConnectModel?: () => void;
+  /** 提示当前默认模型或 .env 部署兜底模型来源。 */
+  defaultHint?: string;
 }) {
   return (
     <>
@@ -133,11 +145,19 @@ export function ModelRow({
         <ChatModelPicker
           id={`${ids}-model`}
           choices={choices}
+          connectProviders={connectProviders}
+          onConnectProvider={onConnectProvider}
           value={value}
           onChange={onModelChange}
-          disabled={locked !== undefined}
+          onConnect={onConnectModel}
+          disabled={locked !== undefined || disabled}
           selectedLabel={locked}
         />
+        {locked === undefined && defaultHint ? (
+          <p className="pb-2 text-label text-muted-foreground" data-testid="bot-model-default-hint">
+            {defaultHint}
+          </p>
+        ) : null}
       </div>
       {thinkingOptions.length && locked === undefined ? (
         <Field orientation="horizontal" className="min-h-12 justify-between gap-3">
@@ -148,6 +168,7 @@ export function ModelRow({
             id={`${ids}-thinking`}
             className="w-fit max-w-2/3"
             value={thinkingLevel}
+            disabled={disabled}
             onValueChange={onThinkingLevelChange}
             options={thinkingOptions.map((level) => ({
               value: level,
@@ -166,11 +187,13 @@ export function VoiceRow({
   voices,
   voiceId,
   onVoiceIdChange,
+  disabled,
 }: {
   ids: string;
   voices: ReadonlyArray<{ id: string; label: string }>;
   voiceId: string;
   onVoiceIdChange: (voiceId: string) => void;
+  disabled?: boolean;
 }) {
   const { t } = useLingui();
   return (
@@ -182,6 +205,7 @@ export function VoiceRow({
         id={`${ids}-voice`}
         className="w-fit max-w-2/3"
         value={voiceId}
+        disabled={disabled}
         onValueChange={onVoiceIdChange}
         options={[
           { value: "", label: t`Account default` },
@@ -253,12 +277,14 @@ export function DescriptionGroup({
   description,
   onDescriptionChange,
   onCommit,
+  disabled,
 }: {
   ids: string;
   description: string;
   onDescriptionChange: (description: string) => void;
   /** Saves the description when the field loses focus. */
   onCommit: () => void;
+  disabled?: boolean;
 }) {
   const { t } = useLingui();
   return (
@@ -268,6 +294,7 @@ export function DescriptionGroup({
         aria-label={t`How other bots see it`}
         value={description}
         maxLength={BOT_DESCRIPTION_MAX_LENGTH}
+        disabled={disabled}
         onChange={(e) => onDescriptionChange(e.target.value)}
         onBlur={onCommit}
         placeholder={t`What this bot is for`}
@@ -283,11 +310,13 @@ export function ToolsGroup({
   disabledBuiltinTools,
   onDisable,
   onEnable,
+  disabled,
 }: {
   ids: string;
   disabledBuiltinTools: string[];
   onDisable: (name: string) => void;
   onEnable: (name: string) => void;
+  disabled?: boolean;
 }) {
   const { t } = useLingui();
   return (
@@ -299,6 +328,7 @@ export function ToolsGroup({
               id={`${ids}-disabled-tools`}
               aria-label={t`Disable a tool`}
               value=""
+              disabled={disabled}
               onValueChange={(name) => {
                 if (name) onDisable(name);
               }}
@@ -322,6 +352,7 @@ export function ToolsGroup({
                 size="icon-xs"
                 aria-label={t`Enable ${humanizeTool(toolName)}`}
                 title={t`Enable ${humanizeTool(toolName)}`}
+                disabled={disabled}
                 onClick={() => onEnable(toolName)}
               >
                 <X className="size-4" />
@@ -330,6 +361,102 @@ export function ToolsGroup({
           ))}
         </div>
       </section>
+    </PanelSection>
+  );
+}
+
+export function PermissionsGroup({
+  ids,
+  allowsUserComputer,
+  onAllowsUserComputerChange,
+  dailyCheckIns,
+  canBePrimary,
+  isPrimary,
+  proactiveEnabled,
+  onPrimaryChange,
+  onProactiveChange,
+  showDailyCheckIns,
+  onDailyCheckInsChange,
+  crossSpaceCommunication,
+  showCrossSpaceCommunication,
+  onCrossSpaceCommunicationChange,
+  fleetManagement,
+  onFleetManagementChange,
+  disabled,
+}: {
+  ids: string;
+  allowsUserComputer: boolean;
+  onAllowsUserComputerChange: (checked: boolean) => void;
+  dailyCheckIns: boolean;
+  canBePrimary?: boolean;
+  isPrimary?: boolean;
+  proactiveEnabled?: boolean;
+  onPrimaryChange: (next: boolean) => void;
+  onProactiveChange: (next: boolean) => void;
+  showDailyCheckIns: boolean;
+  onDailyCheckInsChange: (checked: boolean) => void;
+  crossSpaceCommunication: boolean;
+  showCrossSpaceCommunication: boolean;
+  onCrossSpaceCommunicationChange: (checked: boolean) => void;
+  fleetManagement: boolean;
+  onFleetManagementChange: (checked: boolean) => void;
+  disabled?: boolean;
+}) {
+  const { t } = useLingui();
+  return (
+    <PanelSection label={t`Permissions`}>
+      <SettingsCard>
+        <SwitchRow
+          id={`${ids}-use-computer`}
+          label={<Trans>Use my computer</Trans>}
+          checked={allowsUserComputer}
+          disabled={disabled}
+          onChange={onAllowsUserComputerChange}
+        />
+        {canBePrimary ? (
+          <SwitchRow
+            id={`${ids}-primary`}
+            label={<Trans>Primary bot</Trans>}
+            checked={isPrimary ?? false}
+            disabled={disabled}
+            onChange={onPrimaryChange}
+          />
+        ) : null}
+        {isPrimary ? (
+          <SwitchRow
+            id={`${ids}-proactivity`}
+            label={<Trans>Proactive suggestions</Trans>}
+            checked={proactiveEnabled ?? false}
+            disabled={disabled}
+            onChange={onProactiveChange}
+          />
+        ) : null}
+        {showDailyCheckIns ? (
+          <SwitchRow
+            id={`${ids}-daily-check-ins`}
+            label={<Trans>Daily check-ins on unfinished work</Trans>}
+            checked={dailyCheckIns}
+            disabled={disabled}
+            onChange={onDailyCheckInsChange}
+          />
+        ) : null}
+        {showCrossSpaceCommunication ? (
+          <SwitchRow
+            id={`${ids}-cross-space`}
+            label={<Trans>Allow cross-space bot communication</Trans>}
+            checked={crossSpaceCommunication}
+            disabled={disabled}
+            onChange={onCrossSpaceCommunicationChange}
+          />
+        ) : null}
+        <SwitchRow
+          id={`${ids}-fleet-management`}
+          label={<Trans>Manage other bots</Trans>}
+          checked={fleetManagement}
+          disabled={disabled}
+          onChange={onFleetManagementChange}
+        />
+      </SettingsCard>
     </PanelSection>
   );
 }

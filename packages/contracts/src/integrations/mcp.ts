@@ -1,6 +1,6 @@
 import * as z from "zod";
 import { SpaceAvailabilitySchema } from "../account/space-availability.js";
-import { Id } from "../ids.js";
+import { hasNoNulByte, Id, NO_NUL_MESSAGE } from "../ids.js";
 import { MCP_OAUTH_CLIENT_REQUIRED } from "./connector-errors.js";
 
 export const McpTransportSchema = z.enum(["streamable_http", "sse", "stdio"]);
@@ -155,22 +155,33 @@ const MCP_OAUTH_FLOW_PARAMS = new Set([
 /**
  * Extra parameters for the authorization request, in query-string form. Some
  * providers need them to issue a refresh token, e.g. Google's
- * `access_type=offline&prompt=consent`.
+ * `access_type=offline&prompt=consent`. A blank `resource=` leaves that parameter out, for
+ * servers that refuse the advertised one; no other value may replace it.
  */
 export function parseMcpOAuthAuthorizationParams(value: string): Record<string, string> {
   const params: Record<string, string> = {};
   for (const [key, entry] of new URLSearchParams(value.trim().replace(/^\?/, ""))) {
-    if (MCP_OAUTH_FLOW_PARAMS.has(key))
+    if (MCP_OAUTH_FLOW_PARAMS.has(key) && !(key === "resource" && !entry))
       throw new Error(`${key} is set by the OAuth flow and cannot be an extra parameter`);
     params[key] = entry;
   }
   return params;
 }
 
+const McpDeviceFlowSchema = z.object({
+  authorizationEndpoint: z.url({ protocol: /^https$/ }),
+  tokenEndpoint: z.url({ protocol: /^https$/ }),
+  clientId: z.string().trim().min(1).max(200),
+  scope: z.string().trim().min(1).max(500).optional(),
+});
+export type McpDeviceFlow = z.infer<typeof McpDeviceFlowSchema>;
+
 /** A remote MCP service offered as a one-step source. */
 export const McpSourcePresetSchema = z.object({
   id: z.string(),
   name: z.string(),
+  /** Connector kind installed by this preset. Omitted means `"mcp"`. */
+  kind: z.enum(["mcp", "api"]).optional(),
   /** Short plain-language summary shown on the preset row and connect view. */
   description: z.string().optional(),
   /** Bundled icon (e.g. inline SVG data URI) so built-in presets need no external fetch. */
@@ -182,6 +193,8 @@ export const McpSourcePresetSchema = z.object({
   /** Endpoint filled in for the person to keep or change, when `url` is not fixed. */
   defaultUrl: z.string().url().optional(),
   urlPlaceholder: z.string().optional(),
+  /** Short non-obvious setup instruction shown in the connect form (e.g. OAuth permission choice). */
+  connectHint: z.string().optional(),
   /** The server signs the person in itself (OAuth), so no token is asked for. Otherwise
    * the preset connects with a bearer token. */
   signIn: z.boolean().optional(),
@@ -189,6 +202,8 @@ export const McpSourcePresetSchema = z.object({
   noAuth: z.boolean().optional(),
   featured: z.boolean().optional(),
   credentialHelpUrl: z.url({ protocol: /^https$/ }).optional(),
+  /** OAuth 2.0 Device Authorization Grant (RFC 8628) for servers without dynamic client registration. */
+  deviceFlow: McpDeviceFlowSchema.optional(),
 });
 export type McpSourcePreset = z.infer<typeof McpSourcePresetSchema>;
 
@@ -310,8 +325,9 @@ export const McpServerAccountInput = z.object({
   /** The account's own headers, e.g. its API key; the parent's are never copied. */
   headers: McpHeadersSchema.default({}),
   oauthClient: McpOAuthClientInput,
-  /** The parent address the form opened with; credentials are refused if the server moved. */
+  /** The parent address the form opened with; refuse to add an account if the server moved. */
   expectedEndpoint: z.string().url().optional(),
+  card: z.object({ threadId: Id, messageId: Id }).optional(),
   expectedTransport: z.enum(["streamable_http", "sse"]).optional(),
 });
 export type McpServerAccountInput = z.infer<typeof McpServerAccountInput>;
@@ -330,6 +346,10 @@ export const McpServerHealthSchema = z.object({
   checkedAt: z.string().nullable(),
 });
 export type McpServerHealth = z.infer<typeof McpServerHealthSchema>;
+
+export const McpToolNamesSchema = z.array(
+  z.string().min(1).max(200).refine(hasNoNulByte, NO_NUL_MESSAGE),
+);
 
 export const McpServerSchema = z.object({
   id: Id,
@@ -368,6 +388,7 @@ export const McpServerSchema = z.object({
   allBots: z.boolean().optional(),
   /** The organization owns it, so every member's agents in each of its Spaces can use it. */
   organization: z.boolean().optional(),
+  organizationTools: McpToolNamesSchema.nullable().optional(),
   /** The member can change or remove it: their own, or the organization's for its admins. */
   manageable: z.boolean().optional(),
   createdAt: z.string(),
@@ -407,7 +428,7 @@ export const BotMcpServerSchema = z.object({
   botId: Id,
   serverId: Id,
   allowAllTools: z.boolean(),
-  allowedTools: z.array(z.string().min(1).max(200)),
+  allowedTools: McpToolNamesSchema,
   createdAt: z.string(),
   updatedAt: z.string(),
 });

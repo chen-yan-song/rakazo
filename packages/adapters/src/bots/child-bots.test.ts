@@ -65,9 +65,15 @@ const context = {
   signal: new AbortController().signal,
 } satisfies AdapterContext;
 
+function botQuery(rows: object[]) {
+  return vi.fn(async (sql: TemplateStringsArray) =>
+    sql.join("").includes("DELETE FROM meeting_calendar_rules") ? [] : rows,
+  );
+}
+
 function noGroupMemberships() {
   return {
-    $queryRaw: vi.fn().mockResolvedValue([{ id: "bot-1" }]),
+    $queryRaw: botQuery([{ id: "bot-1" }]),
     chatGroup: {
       findMany: vi.fn().mockResolvedValue([]),
       deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
@@ -109,7 +115,6 @@ describe("spawned bot creation", () => {
           userId: "user-1",
         },
         runId: "run-retry",
-        spawnKey: "tool-call-1",
         name: " Scout ",
         description: "Ignored on a retry",
         prompt: "Do not enqueue this twice",
@@ -120,7 +125,7 @@ describe("spawned bot creation", () => {
       where: {
         spaceId_spawnKey: {
           spaceId: "workspace-1",
-          spawnKey: "tool-call-1",
+          spawnKey: expect.stringMatching(/^run-retry:spawn_bot:/),
         },
       },
       include: { thread: true },
@@ -136,10 +141,13 @@ describe("spawned bot creation", () => {
   });
 
   it("passes computerMode through to createBot", async () => {
-    const createBot = vi.fn().mockResolvedValue({
-      id: "child-2",
-      name: "Painter",
-      threadId: "thread-2",
+    const createBot = vi.fn(async (_actor, input) => {
+      await input.seed({}, "child-2");
+      return {
+        id: "child-2",
+        name: "Painter",
+        threadId: "thread-2",
+      };
     });
     const createReposSpy = vi.spyOn(await import("@rakazo/db"), "createRepos").mockReturnValue({
       createBot,
@@ -158,7 +166,6 @@ describe("spawned bot creation", () => {
           userId: "user-1",
         },
         runId: "run-1",
-        spawnKey: "tool-call-2",
         name: "Painter",
         description: " Paints murals. ",
         instructions: " Ask before using the shared screen. ",
@@ -251,8 +258,8 @@ describe("spawned bot archival", () => {
       $transaction: vi.fn(async (callback: (tx: unknown) => Promise<void>) =>
         callback({
           ...noGroupMemberships(),
+          $queryRaw: botQuery([{ userId: "user-1", conversationMode: "shared" }]),
           run: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
-          task: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
           routine: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
           computerExecutionLease: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
           computer: {
@@ -326,7 +333,6 @@ describe("spawned bot archival", () => {
             updateMany: updateRuns,
             findMany: vi.fn().mockResolvedValue([]),
           },
-          task: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
           attempt: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
           externalEffect: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
           message: { findMany: vi.fn().mockResolvedValue([]) },
@@ -338,7 +344,7 @@ describe("spawned bot archival", () => {
             findMany: vi.fn().mockResolvedValue([]),
           },
           bot: { update: botUpdate },
-          $queryRaw: vi.fn().mockResolvedValue([{ userId: "user-1", conversationMode: "shared" }]),
+          $queryRaw: botQuery([{ userId: "user-1", conversationMode: "shared" }]),
         }),
       ),
     } as unknown as PrismaClient;
@@ -382,7 +388,12 @@ describe("spawned bot archival", () => {
     });
     expect(botUpdate).toHaveBeenCalledWith({
       where: { id: "self-1" },
-      data: { archivedAt: expect.any(Date), pinned: false },
+      data: {
+        archivedAt: expect.any(Date),
+        pinned: false,
+        primaryForUserId: null,
+        proactiveEnabled: false,
+      },
     });
   });
 
@@ -422,7 +433,7 @@ describe("spawned bot archival", () => {
               findMany: vi.fn().mockResolvedValue([]),
             },
             bot: { update: botUpdate },
-            $queryRaw: vi.fn().mockResolvedValue([
+            $queryRaw: botQuery([
               {
                 userId: bot.userId,
                 conversationMode: options.lockedMode ?? options.conversationMode,
@@ -466,22 +477,23 @@ describe("spawned bot archival", () => {
       expect(botUpdate).not.toHaveBeenCalled();
     });
 
-    it("refuses under the row lock when the bot turned private after it was read", async () => {
-      const { archive, botUpdate } = archivable({
+    it("refuses a non-owner member for a shared bot as well", async () => {
+      const { archive, botUpdate, transaction } = archivable({
         conversationMode: "shared",
-        lockedMode: "private",
         role: "member",
       });
       await expect(archive("member-1", { botId: "target-1" })).resolves.toEqual({
-        error: FORBIDDEN,
+        error: "Only this bot's owner or a Space owner can perform this action.",
       });
+      expect(transaction).not.toHaveBeenCalled();
       expect(botUpdate).not.toHaveBeenCalled();
     });
 
     it.each([
       ["its creator", "creator-1", "member", "private"],
       ["a Space owner", "owner-1", "owner", "private"],
-      ["any member, for a shared bot", "member-1", "member", "shared"],
+      ["its creator, for a shared bot", "creator-1", "member", "shared"],
+      ["a Space owner, for a shared bot", "owner-1", "owner", "shared"],
     ])("archives for %s", async (_, userId, role, conversationMode) => {
       const { archive, botUpdate } = archivable({ conversationMode, role });
       await expect(archive(userId, { botId: "target-1" })).resolves.toEqual({
@@ -491,7 +503,12 @@ describe("spawned bot archival", () => {
       });
       expect(botUpdate).toHaveBeenCalledWith({
         where: { id: "target-1" },
-        data: { archivedAt: expect.any(Date), pinned: false },
+        data: {
+          archivedAt: expect.any(Date),
+          pinned: false,
+          primaryForUserId: null,
+          proactiveEnabled: false,
+        },
       });
     });
   });
@@ -502,7 +519,7 @@ describe("destroyBot", () => {
     const order: string[] = [];
     const transaction = vi.fn(async (callback: (tx: unknown) => Promise<unknown>) => {
       const result = await callback({
-        $queryRaw: vi.fn().mockResolvedValue([{ id: "bot-1" }]),
+        $queryRaw: botQuery([{ id: "bot-1" }]),
         chatGroup: {
           findMany: vi.fn().mockResolvedValue([]),
           deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
@@ -578,7 +595,7 @@ describe("destroyBot", () => {
     const deleteArtifacts = vi.fn().mockResolvedValue({ count: 1 });
     const transaction = vi.fn(async (callback: (tx: unknown) => Promise<void>) =>
       callback({
-        $queryRaw: vi.fn().mockResolvedValue([{ id: "bot-1" }]),
+        $queryRaw: botQuery([{ id: "bot-1" }]),
         chatGroup: {
           findMany: vi.fn().mockResolvedValue([]),
           deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
@@ -677,7 +694,7 @@ describe("destroyBot", () => {
     const removeArtifact = vi.fn();
     const transaction = vi.fn(async (callback: (tx: unknown) => Promise<unknown>) =>
       callback({
-        $queryRaw: vi.fn().mockResolvedValue([]),
+        $queryRaw: botQuery([]),
         artifact: { findMany: vi.fn(), deleteMany: vi.fn() },
         pageImage: { findMany: vi.fn().mockResolvedValue([]) },
         page: {
@@ -735,7 +752,7 @@ describe("destroyBot", () => {
     const deleteSecrets = vi.fn().mockResolvedValue({ count: 1 });
     const deletion = async (callback: (tx: unknown) => Promise<void>) =>
       callback({
-        $queryRaw: vi.fn().mockResolvedValue([{ id: "bot-1" }]),
+        $queryRaw: botQuery([{ id: "bot-1" }]),
         chatGroup: {
           findMany: vi.fn().mockResolvedValue([]),
           deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
@@ -782,7 +799,6 @@ describe("destroyBot", () => {
         updateManyAndReturn: vi.fn().mockResolvedValue([{ id: "run-1" }]),
       },
       attempt: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
-      task: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
       externalEffect: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
       message: { findMany: vi.fn(async () => []) },
       secret: { findMany: vi.fn().mockResolvedValue([]), deleteMany: deleteSecrets },
@@ -821,9 +837,13 @@ describe("destroyBot", () => {
     });
   });
 
-  it.each([true, false])(
-    "dissolves groups and purges only their learned conversations (deleteMemories=%s)",
-    async (deleteMemories) => {
+  it.each([
+    [true, "running"],
+    [false, "running"],
+    [true, "suspended"],
+  ] as const)(
+    "dissolves groups and purges only their learned conversations (deleteMemories=%s, computer=%s)",
+    async (deleteMemories, state) => {
       const preservePersonal = vi.fn();
       const directThread = vi.fn(async () => ({
         id: "direct-thread",
@@ -837,6 +857,7 @@ describe("destroyBot", () => {
       const memoryProviders = {
         resolve: vi.fn(async () => ({
           provider: {
+            connectionIdentity: "connection-1",
             describe: () => ({ capabilities: { purgesByThread: true } }),
             purgeHistory,
           } as unknown as SemanticMemoryProvider,
@@ -846,22 +867,23 @@ describe("destroyBot", () => {
       const deleteGroups = vi.fn().mockResolvedValue({ count: 1 });
       const deleteMemberships = vi.fn().mockResolvedValue({ count: 1 });
       const cancel = vi.fn().mockResolvedValue(undefined);
+      const enqueue = vi.fn().mockResolvedValue(undefined);
+      const enqueueIn = vi.fn().mockResolvedValue(undefined);
       const releaseScreen = vi.fn().mockResolvedValue(undefined);
       // finished-run ended after the read, so the conditional cancel leaves it out.
       const cancelRuns = vi.fn().mockResolvedValue([{ id: "group-run" }]);
       const cancelAttempts = vi.fn().mockResolvedValue({ count: 1 });
-      const cancelTasks = vi.fn().mockResolvedValue({ count: 1 });
       const deleteExecutionLeases = vi.fn().mockResolvedValue({ count: 1 });
       const expireExecutionLeases = vi.fn().mockResolvedValue({ count: 1 });
       const updateComputers = vi.fn().mockResolvedValue({ count: 1 });
-      const queryRaw = vi.fn().mockResolvedValue([{ id: "group-1" }, { id: "group-2" }]);
+      const queryRaw = botQuery([{ id: "group-1" }, { id: "group-2" }]);
       const activeGroupRuns = [
         {
           id: "group-run",
           taskId: "group-task",
           botId: "bot-2",
           bot: {
-            computer: { homeKey: "team-home", kind: "fake", providerRef: "screen-1" },
+            computer: { homeKey: "team-home", kind: "fake", providerRef: "screen-1", state },
           },
         },
         {
@@ -925,7 +947,6 @@ describe("destroyBot", () => {
             updateManyAndReturn: cancelRuns,
           },
           attempt: { updateMany: cancelAttempts },
-          task: { updateMany: cancelTasks },
           secret: { findMany: vi.fn().mockResolvedValue([]), deleteMany: vi.fn() },
           chatGroupMember: { deleteMany: deleteMemberships },
           artifact: {
@@ -966,7 +987,7 @@ describe("destroyBot", () => {
           prisma,
           sandbox: { releaseScreen } as unknown as SandboxProvider,
           home: {} as AgentHomeStore,
-          jobs: { cancel } as unknown as JobPublisher,
+          jobs: { cancel, enqueue, enqueueIn } as unknown as JobPublisher,
           memoryProviders,
         },
         {
@@ -1012,25 +1033,24 @@ describe("destroyBot", () => {
         where: { runId: { in: ["group-run"] }, status: "running" },
         data: { status: "cancelled", finishedAt: expect.any(Date) },
       });
-      expect(cancelTasks).toHaveBeenCalledWith({
-        where: { id: { in: ["group-task"] } },
-        data: { status: "cancelled" },
-      });
       expect(expireExecutionLeases).toHaveBeenCalledWith({
         where: { runId: { in: ["group-run"] } },
         data: { expiresAt: new Date(0) },
       });
       expect(deleteExecutionLeases).toHaveBeenCalledWith({ where: { botId: "bot-1" } });
       expect(cancel.mock.calls).toEqual([["run:group-run"]]);
-      expect(releaseScreen).toHaveBeenCalledTimes(1);
-      expect(releaseScreen).toHaveBeenCalledWith(
-        { id: "screen-1", botId: "team-home", kind: "fake", providerRef: "screen-1" },
-        expect.objectContaining({
-          operationId: "destroy-group-run:bot-2",
-          botId: "bot-2",
-        }),
-      );
-
+      if (state === "running") {
+        expect(releaseScreen).toHaveBeenCalledTimes(1);
+        expect(releaseScreen).toHaveBeenCalledWith(
+          { id: "screen-1", botId: "team-home", kind: "fake", providerRef: "screen-1" },
+          expect.objectContaining({
+            operationId: "destroy-group-run:bot-2",
+            botId: "bot-2",
+          }),
+        );
+      } else {
+        expect(releaseScreen).not.toHaveBeenCalled();
+      }
       expect(purgeHistory.mock.calls.map(([request]) => request)).toEqual([
         { botId: "bot-1", threadId: "thread-1", generations: [2, 3] },
         { botId: "bot-2", threadId: "thread-1", generations: [2, 3] },
@@ -1042,10 +1062,28 @@ describe("destroyBot", () => {
           ? [
               { botId: "bot-1", threadId: "thread-2", generations: [8, 9] },
               { botId: "bot-1", threadId: "former-group-thread", generations: [10, 11] },
-              { botId: "bot-1", threadId: "direct-thread", generations: [6, 7] },
+              {
+                botId: "bot-1",
+                threadId: "direct-thread",
+                generations: [6, 7],
+                botDeleted: true,
+              },
             ]
           : []),
       ]);
+      // Recorded with the deletion, so a crash before the provider call still deletes the memory.
+      expect(enqueueIn.mock.calls.map(([, job]) => job.payload)).toEqual(
+        deleteMemories
+          ? [
+              expect.objectContaining({
+                threadId: "direct-thread",
+                generations: [6, 7],
+                connectionIdentity: "connection-1",
+                botDeleted: true,
+              }),
+            ]
+          : [],
+      );
       expect(directThread).toHaveBeenCalledTimes(deleteMemories ? 1 : 0);
       expect(purgeHistory.mock.invocationCallOrder[0]!).toBeGreaterThan(
         deleteGroups.mock.invocationCallOrder[0]!,
@@ -1127,7 +1165,7 @@ describe("destroyBot", () => {
       routine: { findMany: vi.fn().mockResolvedValue([]) },
       $transaction: vi.fn(async (callback: (tx: unknown) => Promise<unknown>) =>
         callback({
-          $queryRaw: vi.fn().mockResolvedValue([{ id: "bot-1" }]),
+          $queryRaw: botQuery([{ id: "bot-1" }]),
           artifact: {
             findMany: vi.fn().mockResolvedValue([]),
             deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
@@ -1193,6 +1231,49 @@ describe("destroyBot", () => {
     const deleteWhere = findGroupsDuringDelete.mock.calls[0]?.[0].where;
     expect(previewWhere).toEqual(deleteWhere);
     expect(previewWhere).toEqual({ members: { some: { botId: "bot-1" } } });
+  });
+
+  it("keeps the bot and its messaging installation when strict provider removal fails", async () => {
+    const dedicated = { id: "computer-1", homeKey: "bot-1", kind: "boat", providerRef: "vm-1" };
+    const prisma = {
+      computer: { findUnique: vi.fn().mockResolvedValue(dedicated) },
+      run: { findMany: vi.fn().mockResolvedValue([]) },
+      routine: { findMany: vi.fn().mockResolvedValue([]) },
+      $transaction: vi.fn(),
+    };
+    const refused = new Error("provider refused removal");
+    const destroy = vi.fn().mockRejectedValue(refused);
+    const removeForBot = vi.fn();
+    const bot = {
+      id: "bot-1",
+      name: "Researcher",
+      userId: "user-1",
+      spaceId: "space-1",
+      archivedAt: null,
+    };
+
+    await expect(
+      destroyBot(
+        {
+          prisma: prisma as unknown as PrismaClient,
+          sandbox: { destroy } as unknown as SandboxProvider,
+          home: {} as AgentHomeStore,
+          jobs: { cancel: vi.fn() } as unknown as JobPublisher,
+          messagingInstallations: { removeForBot },
+        },
+        bot,
+        context,
+        { deleteMemories: true, strictTeardown: true },
+      ),
+    ).rejects.toBe(refused);
+
+    expect(destroy).toHaveBeenCalledWith(
+      expect.objectContaining({ providerRef: dedicated.providerRef }),
+      context,
+      { requireRemoval: true },
+    );
+    expect(removeForBot).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
   it("surfaces transaction failures instead of reporting deletion success", async () => {
@@ -1714,52 +1795,60 @@ describe("destroyBot", () => {
       await rm(remote, { recursive: true, force: true });
     }
   });
-  it("does not wake a stopped remote Team Computer to remove the deleted bot's profile", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "rakazo-team-profile-stopped-"));
-    try {
-      const home = new LocalAgentHomeStore(root);
-      const teamHome = home.pathFor("team-workspace-1");
-      await seedProfile(teamHome, "bot-1", "stored-gone");
-      const execute = vi.fn();
-      const team = {
-        id: "team-computer",
-        homeKey: "team-workspace-1",
-        kind: "daytona",
-        providerRef: "sandbox-1",
-        scope: "team",
-        state: "stopped",
-      };
+  it.each([
+    ["daytona", "stopped"],
+    ["boat", "suspended"],
+  ])(
+    "does not wake a %s Team Computer (%s) to remove the deleted bot's profile",
+    async (kind, state) => {
+      const root = await mkdtemp(path.join(tmpdir(), "rakazo-team-profile-stopped-"));
+      try {
+        const home = new LocalAgentHomeStore(root);
+        const teamHome = home.pathFor("team-workspace-1");
+        await seedProfile(teamHome, "bot-1", "stored-gone");
+        const execute = vi.fn();
+        const releaseScreen = vi.fn();
+        const team = {
+          id: "team-computer",
+          homeKey: "team-workspace-1",
+          kind,
+          providerRef: "sandbox-1",
+          scope: "team",
+          state,
+        };
 
-      await destroyBot(
-        {
-          prisma: deletionPrisma(team),
-          sandbox: {
-            releaseScreen: vi.fn().mockResolvedValue(undefined),
-            execute,
-          } as unknown as SandboxProvider,
-          home,
-          jobs: { cancel: vi.fn() } as unknown as JobPublisher,
-        },
-        {
-          id: "bot-1",
-          spaceId: "workspace-1",
-          userId: "user-1",
-          name: "Researcher",
-          archivedAt: null,
-          computerId: team.id,
-        },
-        context,
-        { deleteMemories: true },
-      );
+        await destroyBot(
+          {
+            prisma: deletionPrisma(team),
+            sandbox: {
+              releaseScreen,
+              execute,
+            } as unknown as SandboxProvider,
+            home,
+            jobs: { cancel: vi.fn() } as unknown as JobPublisher,
+          },
+          {
+            id: "bot-1",
+            spaceId: "workspace-1",
+            userId: "user-1",
+            name: "Researcher",
+            archivedAt: null,
+            computerId: team.id,
+          },
+          context,
+          { deleteMemories: true },
+        );
 
-      expect(execute).not.toHaveBeenCalled();
-      await expect(
-        access(path.join(teamHome, ".browser-profiles", profileDirectory("bot-1"))),
-      ).rejects.toThrow();
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
+        expect(releaseScreen).not.toHaveBeenCalled();
+        expect(execute).not.toHaveBeenCalled();
+        await expect(
+          access(path.join(teamHome, ".browser-profiles", profileDirectory("bot-1"))),
+        ).rejects.toThrow();
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("treats releasing the screen of a Team Computer whose sandbox is gone as done", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "rakazo-team-profile-gone-"));
@@ -2609,17 +2698,15 @@ describe("archiveBot", () => {
         for (const run of matched) Object.assign(run, data);
         return matched.map(({ id }) => ({ id }));
       });
-      const updateTask = vi.fn().mockResolvedValue({ count: 1 });
       const updateAttempt = vi.fn().mockResolvedValue({ count: 1 });
       const clearCheckpoints = vi.fn().mockResolvedValue({ count: 1 });
       const tx = {
-        $queryRaw: vi.fn().mockResolvedValue([]),
+        $queryRaw: botQuery([]),
         run: {
           updateMany: updateRuns,
           updateManyAndReturn: updateRuns,
           findMany: vi.fn(async ({ where }) => runs.filter((run) => where.id.in.includes(run.id))),
         },
-        task: { updateMany: updateTask },
         attempt: { updateMany: updateAttempt },
         externalEffect: { deleteMany: clearCheckpoints },
         message: { findMany: vi.fn().mockResolvedValue([]) },
@@ -2662,10 +2749,6 @@ describe("archiveBot", () => {
       expect(finished.status).toBe(terminalStatus);
       expect(finished.completedAt).toBe(endedAt);
       expect(active.status).toBe("cancelled");
-      expect(updateTask).toHaveBeenCalledExactlyOnceWith({
-        where: { id: { in: ["active-task"] } },
-        data: { status: "cancelled" },
-      });
       expect(updateAttempt).toHaveBeenCalledExactlyOnceWith({
         where: { runId: { in: ["active-run"] }, status: "running" },
         data: { status: "cancelled", finishedAt: expect.any(Date) },
@@ -2707,7 +2790,6 @@ describe("archiveBot", () => {
             .mockResolvedValue([{ id: "run-1", userId: "user-1", spaceId: "workspace-1" }]),
         },
         attempt: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
-        task: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
         secret: { findMany: vi.fn().mockResolvedValue([]), deleteMany: deleteSecrets },
         routine: { updateMany: disableRoutines },
         computerExecutionLease: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
@@ -2765,7 +2847,12 @@ describe("archiveBot", () => {
     });
     expect(updateBot).toHaveBeenCalledWith({
       where: { id: "bot-1" },
-      data: { archivedAt: expect.any(Date), pinned: false },
+      data: {
+        archivedAt: expect.any(Date),
+        pinned: false,
+        primaryForUserId: null,
+        proactiveEnabled: false,
+      },
     });
     const sql = groupCleanup.$queryRaw.mock.calls.map(([strings]) => String(strings)).join(" ");
     expect(sql).not.toContain("chat_group");
@@ -2792,7 +2879,6 @@ describe("archiveBot", () => {
       callback({
         ...noGroupMemberships(),
         run: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
-        task: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
         routine: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
         computerExecutionLease: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
         computer: {
@@ -2864,7 +2950,6 @@ describe("archiveBot", () => {
       callback({
         ...noGroupMemberships(),
         run: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
-        task: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
         routine: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
         computerExecutionLease: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
         computer: {
@@ -2915,7 +3000,7 @@ describe("archiveBot", () => {
     expect(stop).toHaveBeenCalledOnce();
     expect(updateMany).toHaveBeenLastCalledWith({
       where: { id: "computer-1", state: "running", providerRef: "provider-1" },
-      data: { state: "stopped", runningSince: null },
+      data: { state: "stopped", awakeUntil: null, lastForegroundAt: null, runningSince: null },
     });
   });
 
@@ -2955,7 +3040,7 @@ describe("archiveBot", () => {
       expect(updates.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: "c-1", state: { notIn: ["running", "quarantined"] } },
-          data: { state: "stopped", runningSince: null },
+          data: { state: "stopped", awakeUntil: null, lastForegroundAt: null, runningSince: null },
         }),
       );
 
@@ -2984,8 +3069,8 @@ describe("archiveBot", () => {
       const transaction = vi.fn(async (callback: (tx: unknown) => Promise<void>) =>
         callback({
           ...noGroupMemberships(),
+          $queryRaw: botQuery([{ userId: "user-1", conversationMode: "shared" }]),
           run: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
-          task: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
           routine: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
           computerExecutionLease: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
           computer: {
@@ -3082,7 +3167,7 @@ function runInWorkspace(cwd: string, argv: readonly string[]) {
 function deletionPrisma(team: { id: string }) {
   const transaction = vi.fn(async (callback: (tx: unknown) => Promise<unknown>) =>
     callback({
-      $queryRaw: vi.fn().mockResolvedValue([{ id: "bot-1" }]),
+      $queryRaw: botQuery([{ id: "bot-1" }]),
       chatGroup: {
         findMany: vi.fn().mockResolvedValue([]),
         deleteMany: vi.fn().mockResolvedValue({ count: 0 }),

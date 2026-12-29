@@ -22,12 +22,16 @@ import {
   Check,
   ChevronRight,
   Download,
+  ExternalLink,
   FolderOpen,
   Gauge,
   History,
+  LayoutDashboard,
+  LayoutTemplate,
   Link2,
   LogOut,
   Mail,
+  MessageSquare,
   Plug,
   Plus,
   Power,
@@ -56,6 +60,7 @@ type Props = {
   onOpenChange: (open: boolean) => void;
   onIntegrations: () => void;
   onSkills: () => void;
+  onTemplates?: () => void;
   workspaceApps?: readonly WorkspaceAppDescriptor[];
   onWorkspaceApp?: (app: WorkspaceAppDescriptor) => void;
   links?: NavLink[];
@@ -67,6 +72,7 @@ type Props = {
   usage?: string | null;
   onUsage?: () => void;
   onInvite?: () => void;
+  onFeedback?: () => void;
   onLogOut: () => void;
   signingOut: boolean;
   logOutError: string | null;
@@ -81,6 +87,7 @@ type Props = {
   /** Origins of the other servers the desktop app has used; empty outside the desktop app. */
   servers?: string[];
   onSwitchServer?: (serverUrl: string) => void;
+  onOpenServerWindow?: (serverUrl: string) => void;
   /** The desktop app's Quit and Stop Bots, where its menu bar is hidden. */
   onQuitAndStopBots?: () => void;
 };
@@ -89,6 +96,9 @@ type Props = {
 export function sidebarMarkCount(availableWidth: number) {
   return Math.max(0, Math.min(3, Math.floor((availableWidth - 22) / 18) + 1));
 }
+
+const UPDATE_RING_RADIUS = 16.5;
+const UPDATE_RING_CIRCUMFERENCE = 2 * Math.PI * UPDATE_RING_RADIUS;
 
 export function SidebarFooter({
   mini = false,
@@ -101,6 +111,7 @@ export function SidebarFooter({
   onOpenChange,
   onIntegrations,
   onSkills,
+  onTemplates,
   workspaceApps = [],
   onWorkspaceApp,
   links = [],
@@ -111,6 +122,7 @@ export function SidebarFooter({
   usage,
   onUsage,
   onInvite,
+  onFeedback,
   onLogOut,
   signingOut,
   logOutError,
@@ -123,6 +135,7 @@ export function SidebarFooter({
   onAddAccount,
   servers = [],
   onSwitchServer,
+  onOpenServerWindow,
   onQuitAndStopBots,
 }: Props) {
   const { t } = useLingui();
@@ -190,6 +203,7 @@ export function SidebarFooter({
               onAdd={onAddAccount}
               servers={servers}
               onSwitchServer={onSwitchServer}
+              onOpenServerWindow={onOpenServerWindow}
             />
             <OrganizationRow
               organizations={organizations}
@@ -241,6 +255,17 @@ export function SidebarFooter({
               <ScrollText className="text-muted-foreground" strokeWidth={1.75} />
               <Trans>Skills</Trans>
             </Button>
+            {onTemplates ? (
+              <Button
+                variant="ghost"
+                size="lg"
+                className="w-full justify-start gap-2.5 font-normal"
+                onClick={onTemplates}
+              >
+                <LayoutTemplate className="text-muted-foreground" strokeWidth={1.75} />
+                <Trans>Bot templates</Trans>
+              </Button>
+            ) : null}
             <Button
               variant="ghost"
               size="lg"
@@ -273,12 +298,12 @@ export function SidebarFooter({
                       className="w-full justify-start gap-2.5 font-normal md:hidden"
                       onClick={() => onWorkspaceApp(app)}
                     >
-                      {id === "mail" ? (
+                      {id === "dashboard" ? (
+                        <LayoutDashboard className="text-muted-foreground" strokeWidth={1.75} />
+                      ) : id === "mail" ? (
                         <Mail className="text-muted-foreground" strokeWidth={1.75} />
                       ) : id === "calendar" ? (
                         <Calendar className="text-muted-foreground" strokeWidth={1.75} />
-                      ) : id === "board" ? (
-                        <SquareKanban className="text-muted-foreground" strokeWidth={1.75} />
                       ) : (
                         <Table2 className="text-muted-foreground" strokeWidth={1.75} />
                       )}
@@ -340,6 +365,17 @@ export function SidebarFooter({
               <History className="text-muted-foreground" strokeWidth={1.75} />
               <Trans>Changelog</Trans>
             </a>
+            {onFeedback ? (
+              <Button
+                variant="ghost"
+                size="lg"
+                className="w-full justify-start gap-2.5 font-normal"
+                onClick={onFeedback}
+              >
+                <MessageSquare className="text-muted-foreground" strokeWidth={1.75} />
+                <Trans>Send feedback</Trans>
+              </Button>
+            ) : null}
             <div className="my-1 border-t border-border" />
             <Button
               variant="ghost"
@@ -395,20 +431,86 @@ export function SidebarFooter({
           />
         </Button>
       ) : null}
-      {update.available ? (
-        <IconTooltip label={t`Install update`}>
-          <Button
-            size="icon-lg"
-            className="rounded-full"
-            aria-label={t`Install update`}
-            disabled={update.busy}
-            onClick={update.install}
-          >
-            <Download aria-hidden="true" />
-          </Button>
-        </IconTooltip>
-      ) : null}
+      {update.available ? <SidebarUpdateButton update={update} /> : null}
     </div>
+  );
+}
+
+function SidebarUpdateButton({ update }: { update: ReturnType<typeof useSidebarUpdate> }) {
+  const { t } = useLingui();
+  const inProgress = update.downloading || update.installing;
+  const percent = update.percent ?? 0;
+  const label = update.downloading
+    ? t`Downloading update… ${percent}%`
+    : update.installing
+      ? t`Restarting to update…`
+      : t`Install update`;
+  const dashOffset = UPDATE_RING_CIRCUMFERENCE * (1 - percent / 100);
+  return (
+    <IconTooltip label={label}>
+      <Button
+        size="icon-lg"
+        variant={inProgress ? "secondary" : "default"}
+        className={
+          inProgress
+            ? "relative cursor-default rounded-full hover:bg-secondary active:translate-y-0"
+            : "rounded-full"
+        }
+        aria-label={label}
+        aria-busy={inProgress || undefined}
+        aria-disabled={inProgress || undefined}
+        disabled={update.busy}
+        onClick={inProgress ? undefined : update.install}
+      >
+        {inProgress ? (
+          <svg
+            viewBox="0 0 36 36"
+            className={
+              update.downloading
+                ? "pointer-events-none absolute inset-0 size-full -rotate-90"
+                : "pointer-events-none absolute inset-0 size-full motion-safe:animate-spin"
+            }
+            aria-hidden="true"
+          >
+            <circle
+              cx="18"
+              cy="18"
+              r={UPDATE_RING_RADIUS}
+              fill="none"
+              stroke="currentColor"
+              strokeOpacity="0.15"
+              strokeWidth="2.5"
+            />
+            {update.downloading ? (
+              <circle
+                cx="18"
+                cy="18"
+                r={UPDATE_RING_RADIUS}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.5"
+                strokeLinecap={percent > 0 ? "round" : "butt"}
+                strokeDasharray={UPDATE_RING_CIRCUMFERENCE}
+                strokeDashoffset={dashOffset}
+                className="transition-[stroke-dashoffset] duration-300 ease-out"
+              />
+            ) : (
+              <circle
+                cx="18"
+                cy="18"
+                r={UPDATE_RING_RADIUS}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                strokeDasharray="34 70"
+              />
+            )}
+          </svg>
+        ) : null}
+        <Download aria-hidden="true" />
+      </Button>
+    </IconTooltip>
   );
 }
 
@@ -425,6 +527,7 @@ function AccountRow({
   onAdd,
   servers,
   onSwitchServer,
+  onOpenServerWindow,
 }: {
   name: string;
   email?: string;
@@ -433,6 +536,7 @@ function AccountRow({
   onAdd?: () => void;
   servers: string[];
   onSwitchServer?: (serverUrl: string) => void;
+  onOpenServerWindow?: (serverUrl: string) => void;
 }) {
   const { t } = useLingui();
   const switchesAccounts = accounts !== null && onAdd !== undefined;
@@ -509,16 +613,33 @@ function AccountRow({
           ))}
           {servers.length > 0 ? <div className="my-1 border-t border-border" /> : null}
           {servers.map((server) => (
-            <Button
-              key={server}
-              variant="ghost"
-              size="lg"
-              className="w-full justify-start gap-2.5 font-normal"
-              onClick={() => onSwitchServer?.(server)}
-            >
-              <Server className="text-muted-foreground" strokeWidth={1.75} />
-              <span className="min-w-0 truncate">{new URL(server).host}</span>
-            </Button>
+            <div key={server} className="flex items-center">
+              <Button
+                variant="ghost"
+                size="lg"
+                className="min-w-0 flex-1 justify-start gap-2.5 font-normal"
+                onClick={() => onSwitchServer?.(server)}
+              >
+                <Server className="text-muted-foreground" strokeWidth={1.75} />
+                <span className="min-w-0 truncate">{new URL(server).host}</span>
+              </Button>
+              {onOpenServerWindow ? (
+                <IconTooltip label={t`Open in new window`}>
+                  <Button
+                    variant="ghost"
+                    size="icon-lg"
+                    aria-label={t`Open ${new URL(server).host} in a new window`}
+                    onClick={() => onOpenServerWindow(server)}
+                  >
+                    <ExternalLink
+                      aria-hidden="true"
+                      className="text-muted-foreground"
+                      strokeWidth={1.75}
+                    />
+                  </Button>
+                </IconTooltip>
+              ) : null}
+            </div>
           ))}
           {switchesAccounts ? (
             <>

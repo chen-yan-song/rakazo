@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { createContext, useContext, useMemo, useState } from "react";
+import type { TrustedLinkSites } from "./markdown";
 import { markdownLinkSite } from "./markdown";
 
 type MarkdownLinkCopy = {
@@ -21,7 +22,7 @@ const defaultMarkdownLinkCopy: MarkdownLinkCopy = {
 
 type MarkdownLinkTrust = {
   /** Sites the reader opens without the prompt. */
-  sites: readonly string[];
+  sites: TrustedLinkSites;
   /** 是否对所有非信任外链弹出确认框；设为 false 时仅拦截可疑链接 */
   confirmExternalLinks: boolean;
   /** Saves a link's site as trusted; null where the app cannot. A failed save is ignored. */
@@ -49,7 +50,7 @@ export function MarkdownLinkPromptProvider({
 }: {
   copy?: MarkdownLinkCopy;
   appOrigin?: string | null;
-  trustedSites?: readonly string[];
+  trustedSites?: TrustedLinkSites;
   /** 是否默认弹窗确认外链；桌面客户端设为 false 后常规外链直接打开 */
   confirmExternalLinks?: boolean;
   /** Saves the site of a link the reader chose to always open. */
@@ -59,9 +60,10 @@ export function MarkdownLinkPromptProvider({
   const [sessionSites, setSessionSites] = useState<readonly string[]>([]);
   const trust = useMemo<MarkdownLinkTrust>(
     () => ({
-      sites: sessionSites.length
-        ? Array.from(new Set([...trustedSites, ...sessionSites]))
-        : trustedSites,
+      sites:
+        trustedSites !== "all" && sessionSites.length
+          ? Array.from(new Set([...trustedSites, ...sessionSites]))
+          : trustedSites,
       confirmExternalLinks,
       trust: trustSite
         ? (url) => {

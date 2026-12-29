@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   approvedModelCreditCatalogEntry,
   approvedModelCreditMaterial,
+  approvedModelCreditSeesImages,
   availableModelCreditOfferings,
   ModelCreditConnectionUnavailableError,
   modelCreditUsageLookup,
@@ -231,8 +232,16 @@ it("reports invalid operator secrets without logging credential values", async (
   installLogger(createLogger({ service: "test", sinks: [sink] }));
   try {
     expect(await availableModelCreditOfferings(deps.prisma as never, deps.secrets)).toEqual([]);
-    expect(sink.events).toHaveLength(1);
+    expect(sink.events).toHaveLength(2);
     expect(sink.events[0]).toMatchObject({
+      message: "model.credential.read",
+      "model.record_id": "operator-secret",
+      "model.read_purpose": "credits",
+      "model.read_success": true,
+      "model.read_ms": expect.any(Number),
+    });
+    expect(JSON.stringify(sink.events)).not.toContain("fake-sealed");
+    expect(sink.events[1]).toMatchObject({
       level: "warn",
       message: "approved model credit connection has an invalid stored secret",
     });
@@ -433,6 +442,36 @@ describe("openai-compatible credit offerings", () => {
       apiProtocol: "responses",
       cost: { input: 0.07, output: 0.5, cacheRead: 0.01, cacheWrite: 0 },
     });
+  });
+
+  it("checks whether an unpriced openai-compatible offering sees images without fetching /models", async () => {
+    const unpriced = {
+      id: "concentrate-unpriced-vision",
+      connectionId: offering.connectionId,
+      provider: "openai-compatible",
+      modelId: "relace/deepseek-v4-1-flash-1214",
+    };
+    const deps = setup("openai-compatible", {
+      kind: "openai_compatible",
+      baseUrl: "https://api.vision-only.example/v1",
+      apiKey: "fake-concentrate-key",
+      models: { [unpriced.modelId]: { images: true } },
+    } as never);
+    vi.stubEnv(
+      "MODEL_CREDIT_OFFERINGS",
+      JSON.stringify({ defaultOfferingId: unpriced.id, offerings: [unpriced] }),
+    );
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(
+      approvedModelCreditSeesImages(
+        deps.prisma as never,
+        deps.secrets,
+        unpriced.provider,
+        unpriced.modelId,
+      ),
+    ).resolves.toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it.each([

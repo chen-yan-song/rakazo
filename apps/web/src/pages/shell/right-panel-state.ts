@@ -6,6 +6,9 @@ export type Panel =
   | "routine"
   | "create-group"
   | "group-settings"
+  | "side-chat"
+  | "helper"
+  | "changes"
   | null;
 export type RightPanelState = { panel: Panel; routineId?: string };
 
@@ -16,8 +19,14 @@ export type RightPanelState = { panel: Panel; routineId?: string };
  * `group-settings` handles Escape itself around in-flight saves.
  */
 export function panelClosesOnEscape(panel: Panel, computerOpen: boolean): boolean {
-  return !computerOpen && (
-    panel === "settings" || panel === "pages" || panel === "library" || panel === "routines"
+  return (
+    !computerOpen &&
+    (panel === "helper" ||
+      panel === "changes" ||
+      panel === "settings" ||
+      panel === "pages" ||
+      panel === "library" ||
+      panel === "routines")
   );
 }
 
@@ -77,8 +86,8 @@ function restoredPanel(panel: string | null): Panel {
 }
 
 export function writeRightPanelState(key: string, panel: Panel, routineId?: string) {
-  // Keep the last durable preference while create-group is open.
-  if (panel === "create-group") return;
+  // Keep the last durable preference while create-group, helper, or changes is open.
+  if (panel === "create-group" || panel === "helper" || panel === "changes") return;
   try {
     localStorage.setItem(
       key,

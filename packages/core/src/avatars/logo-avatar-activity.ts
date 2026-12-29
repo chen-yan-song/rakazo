@@ -79,6 +79,7 @@ const COMPUTER_TOOLS = new Set([
   "browser_navigate",
   "browser_snapshot",
   "browser_act",
+  "browser_run",
   "user_computer_shell",
   "user_computer_observe",
   "user_computer_act",
@@ -182,6 +183,7 @@ export function reduceLogoAvatarSignals(
     return { ...next, thinking, ...(thinking ? { composing: false } : {}) };
   }
   if (event.type === "thread.progress") {
+    if (typeof event.payload.thinkingDelta === "string") return next;
     const text = event.payload.delta ?? event.payload.text;
     return {
       ...next,

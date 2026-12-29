@@ -11,12 +11,15 @@ import type {
 import {
   canonicalPiProviderId,
   DEFAULT_NEW_BOT_AVATAR_SET,
-  disabledBuiltinToolSet,
+  FIRST_BOT_SPAWN_KEY,
   InstructionVersionSchema,
   initialBotMemory,
   resolveBotAvatarSet,
+  storedDisabledBuiltinTools,
 } from "@rakazo/contracts";
 import { ClientError, displayName, phoneCallSettings, ringingCall } from "@rakazo/core";
+import { personalOrganizationSlug } from "../account/bootstrap-user.js";
+import { isOwnerRole } from "../billing/billing.js";
 import type { ComputerMode } from "../computers/computers.js";
 import {
   ensureComputerRecord,
@@ -29,7 +32,6 @@ import type { Prisma, PrismaClient } from "../database/client.js";
 import { isUniqueViolation } from "../database/prisma-errors.js";
 import { BotSectionNameConflictError, IsolationError } from "../database/scope.js";
 import { withTransactionRetry } from "../database/transaction-retry.js";
-import { isSpaceOwner } from "../spaces/space-members.js";
 import {
   BotCreationLockedError,
   lockSpacePolicy,
@@ -40,23 +42,31 @@ import { lockSpaceForContentCreation } from "../spaces/spaces.js";
 import { createThreadMessageInTransaction } from "../threads/messages.js";
 import { withNewestThreadMessages } from "../threads/preview-messages.js";
 import {
-  activeRunSelection,
   previewFromBlocks,
   primaryActiveRun,
   threadRunStatus,
   withLatestBotRuns,
 } from "../threads/thread-listing.js";
-import { readStateFor, snoozedUntilFor, unreadFor } from "../threads/thread-reads.js";
+import type { ThreadReadState } from "../threads/thread-reads.js";
+import { mutedFor, readStateFor, snoozedUntilFor, unreadFor } from "../threads/thread-reads.js";
+import {
+  botAccessOf,
+  canEditBotRecord,
+  canManageBotAccessRecord,
+  canViewBotRecord,
+  safeIsSpaceOwner,
+  visibleBotWhere,
+} from "./bot-access.js";
 import { chooseBotAvatar } from "./bot-avatar-choice.js";
 import { botThreadPreviews } from "./bot-previews.js";
 import {
+  assertCanChangeBot,
   assertCanChangeLockedBot,
   conversationModeOf,
   ensureMemberThread,
-  ensureMemberThreads,
   isPrivateBot,
-  memberVisibleWhere,
 } from "./member-threads.js";
+import { readWithViewerThreads, viewerActiveRuns, withViewerThread } from "./viewer-threads.js";
 
 function isBotCreateConflict(error: unknown, clientId?: string): boolean {
   if (!isUniqueViolation(error)) return false;
@@ -84,12 +94,6 @@ function rosterRunErrorId(
   return latestRun.id;
 }
 
-// Roster rows show when the chat last moved. Bot.updatedAt also moves on settings, pin,
-// section and reorder writes, so the newest message's time wins when the chat has one.
-function rosterUpdatedAt(newestMessage: { createdAt: Date } | undefined, botUpdatedAt: Date) {
-  return newestMessage?.createdAt ?? botUpdatedAt;
-}
-
 function mapBot(
   bot: {
     id: string;
@@ -97,7 +101,7 @@ function mapBot(
     userId?: string;
     name: string;
     description: string;
-    instructions: string;
+    instructions?: string;
     color: string;
     avatarSet?: string;
     notifyOnFinish: boolean;
@@ -108,7 +112,7 @@ function mapBot(
     memoryScope: string | null;
     createdAt: Date;
     updatedAt: Date;
-    thread: { id: string; reads: Array<{ unread: boolean; snoozedUntil: Date | null }> } | null;
+    thread: { id: string; reads: ThreadReadState[] } | null;
     computer: { scope: string } | null;
     voiceId?: string | null;
     autoSpeak?: boolean;
@@ -124,8 +128,11 @@ function mapBot(
     replyMode?: string;
     disabledBuiltinTools?: string[];
     webhookSecretId?: string | null;
+    primaryForUserId?: string | null;
+    proactiveEnabled?: boolean;
     spawnKey?: string | null;
     conversationMode?: string;
+    access?: string;
   },
   preview = "",
   status = "idle",
@@ -143,10 +150,11 @@ function mapBot(
     name: bot.name,
     title: "",
     description: bot.description,
-    instructions: bot.instructions,
+    instructions: bot.instructions ?? "",
     color: bot.color,
     avatarSet: resolveBotAvatarSet(bot.avatarSet),
-    notifyOnFinish: bot.notifyOnFinish,
+    notifyOnFinish: !mutedFor(bot.thread, bot),
+    muted: mutedFor(bot.thread, bot),
     pinned: bot.pinned,
     sectionId: bot.sectionId,
     archivedAt: bot.archivedAt?.toISOString() ?? null,
@@ -173,76 +181,14 @@ function mapBot(
     dailyCheckIns: bot.dailyCheckIns ?? true,
     fleetManagement: bot.fleetManagement ?? true,
     replyMode: bot.replyMode === "messages" ? "messages" : "chat",
-    // Stored lists may name a tool that no longer exists; settings resend what they read.
-    disabledBuiltinTools: [...disabledBuiltinToolSet(bot.disabledBuiltinTools)],
+    // Preserve unknown slugs written by newer releases so rolling deploys never wipe settings.
+    disabledBuiltinTools: storedDisabledBuiltinTools(bot.disabledBuiltinTools),
     webhookConfigured: Boolean(bot.webhookSecretId),
     spawnKey: bot.spawnKey ?? null,
     conversationMode: conversationModeOf(bot),
+    access: botAccessOf(bot),
     incomingCall,
   };
-}
-
-/** A bot's active runs as a viewer may know of them: another member's private chat stays idle. */
-function viewerActiveRuns(userId: string) {
-  return {
-    ...activeRunSelection,
-    where: { ...activeRunSelection.where, thread: memberVisibleWhere(userId) },
-  };
-}
-
-/**
- * A private bot shows each member their own chat: its thread, unread state and runs come from
- * that chat alone, never the shared one or another member's.
- */
-function withViewerThread<
-  Thread extends { id: string },
-  T extends {
-    conversationMode: string;
-    thread: Thread | null;
-    memberThreads: Thread[];
-    runs: Array<{ threadId: string }>;
-  },
->(bot: T): Omit<T, "memberThreads"> {
-  const { memberThreads, ...rest } = bot;
-  if (!isPrivateBot(bot)) return rest;
-  const thread = memberThreads[0] ?? null;
-  return { ...rest, thread, runs: bot.runs.filter((run) => run.threadId === thread?.id) };
-}
-
-/** Gives the viewer a chat with each private bot in these Spaces before the roster reads them. */
-async function ensureViewerMemberThreads(
-  prisma: PrismaClient,
-  where: Prisma.BotWhereInput,
-  userId: string,
-) {
-  const bots = await prisma.bot.findMany({
-    where: { ...where, conversationMode: "private" },
-    select: { id: true, spaceId: true, conversationMode: true },
-  });
-  const bySpace = new Map<string, string[]>();
-  for (const bot of bots.filter(isPrivateBot))
-    bySpace.set(bot.spaceId, [...(bySpace.get(bot.spaceId) ?? []), bot.id]);
-  for (const [spaceId, botIds] of bySpace) {
-    await ensureMemberThreads(prisma, { spaceId, userId, botIds });
-  }
-}
-
-/**
- * Reads bots after giving the viewer their private chats, and once more when a bot switched to
- * private between the two, so the list always has a chat for every bot.
- */
-async function readWithViewerThreads<
-  Row extends { conversationMode?: string | null; memberThreads: unknown[] },
->(
-  prisma: PrismaClient,
-  where: Prisma.BotWhereInput,
-  userId: string,
-  read: () => Promise<Row[]>,
-): Promise<Row[]> {
-  const rows = await read();
-  if (!rows.some((row) => isPrivateBot(row) && row.memberThreads.length === 0)) return rows;
-  await ensureViewerMemberThreads(prisma, where, userId);
-  return read();
 }
 
 function botHistory(bot: { instructionHistory?: unknown }) {
@@ -275,22 +221,45 @@ export function createRepos(
 
   async function listSpaceBotsForSpaces(spaceIds: string[], userId: string): Promise<SpaceBot[]> {
     if (spaceIds.length === 0) return [];
-    const where = { spaceId: { in: spaceIds }, archivedAt: null } satisfies Prisma.BotWhereInput;
+    const memberships =
+      typeof prisma.spaceMember?.findMany === "function"
+        ? await prisma.spaceMember.findMany({
+            where: { spaceId: { in: spaceIds }, userId },
+            select: { spaceId: true, role: true },
+          })
+        : spaceIds.map((spaceId) => ({ spaceId, role: "member" }));
+    const ownerSpaceIds = memberships.filter((m) => isOwnerRole(m.role)).map((m) => m.spaceId);
+    const ownerSpaceSet = new Set(ownerSpaceIds);
+    const memberSpaceIds = memberships.filter((m) => !isOwnerRole(m.role)).map((m) => m.spaceId);
+    if (ownerSpaceIds.length === 0 && memberSpaceIds.length === 0) return [];
+    const where: Prisma.BotWhereInput = {
+      archivedAt: null,
+      OR: [
+        ...(ownerSpaceIds.length > 0 ? [{ spaceId: { in: ownerSpaceIds } }] : []),
+        ...(memberSpaceIds.length > 0
+          ? [{ spaceId: { in: memberSpaceIds }, AND: [visibleBotWhere(userId, false)] }]
+          : []),
+      ],
+    };
     const read = () =>
       prisma.bot.findMany({
         where,
         select: {
           id: true,
           spaceId: true,
+          userId: true,
           name: true,
           color: true,
           avatarSet: true,
+          primaryForUserId: true,
           notifyOnFinish: true,
           pinned: true,
           sectionId: true,
           updatedAt: true,
           parentBotId: true,
           conversationMode: true,
+          access: true,
+          members: { where: { userId }, select: { role: true } },
           thread: { select: { id: true, reads: readStateFor(userId) } },
           memberThreads: {
             where: { memberUserId: userId },
@@ -305,14 +274,17 @@ export function createRepos(
     return bots.map((bot) => {
       if (!bot.thread) throw new IsolationError("Bot is missing its thread");
       const activeRun = primaryActiveRun(bot.runs);
+      const spaceOwner = ownerSpaceSet.has(bot.spaceId);
       return {
         id: bot.id,
         spaceId: bot.spaceId,
         name: bot.name,
         title: "",
+        isPrimary: bot.primaryForUserId === userId,
         color: bot.color,
         avatarSet: resolveBotAvatarSet(bot.avatarSet),
-        notifyOnFinish: bot.notifyOnFinish,
+        notifyOnFinish: !mutedFor(bot.thread, bot),
+        muted: mutedFor(bot.thread, bot),
         pinned: bot.pinned,
         sectionId: bot.sectionId,
         unread: unreadFor(bot.thread),
@@ -322,76 +294,97 @@ export function createRepos(
         status: activeRun?.status ?? "idle",
         threadStatus: threadRunStatus(bot.runs, bot.thread.id),
         runErrorId: rosterRunErrorId(bot.thread.runs[0], activeRun),
-        updatedAt: rosterUpdatedAt(bot.thread.messages[0], bot.updatedAt).toISOString(),
+        // Roster rows show when the chat last moved. Bot.updatedAt also moves on settings, pin,
+        // section and reorder writes, so the newest message's time wins when the chat has one.
+        updatedAt: (bot.thread.messages[0]?.newestAt ?? bot.updatedAt).toISOString(),
         conversationMode: conversationModeOf(bot),
+        access: botAccessOf(bot),
+        canEdit: canEditBotRecord(bot, userId, spaceOwner, bot.members?.[0]?.role),
+        canManageAccess: canManageBotAccessRecord(bot, userId, spaceOwner),
       };
     });
   }
 
   async function readBotViews(
     actor: Actor,
-    options: { archived?: boolean; botId?: string },
+    options: { archived?: boolean; botId?: string; detail?: boolean },
   ): Promise<Bot[]> {
-    const where = {
+    const spaceBots = {
       id: options.botId,
       spaceId: actor.spaceId,
       archivedAt: options.archived ? { not: null } : null,
     } satisfies Prisma.BotWhereInput;
-    const read = () =>
+    const read = (where: Prisma.BotWhereInput) =>
       prisma.bot.findMany({
         where,
-        omit: { instructionHistory: options.botId === undefined },
+        omit: {
+          instructionHistory: !options.detail,
+          instructions: !options.detail,
+        },
         include: {
+          space: {
+            select: {
+              isDefault: true,
+              createdByUserId: true,
+              organization: { select: { slug: true } },
+            },
+          },
           thread: { include: { reads: readStateFor(actor.userId) } },
           memberThreads: {
             where: { memberUserId: actor.userId },
             include: { reads: readStateFor(actor.userId) },
+          },
+          members: {
+            where: { userId: actor.userId },
+            select: { role: true },
           },
           runs: viewerActiveRuns(actor.userId),
           computer: { select: { scope: true } },
         },
         orderBy: [{ pinned: "desc" }, { position: "asc" }, { createdAt: "asc" }],
       });
-    const rows = (await readWithViewerThreads(prisma, where, actor.userId, read)).map(
-      withViewerThread,
-    );
+    // The request already read the membership; look up its role only when another person's bot needs it.
+    const spaceRows = await read(spaceBots);
+    const spaceOwner = spaceRows.some((bot) => bot.userId !== actor.userId)
+      ? await safeIsSpaceOwner(prisma, actor)
+      : false;
+    const where = { ...spaceBots, AND: [visibleBotWhere(actor.userId, spaceOwner)] };
+    const visibleRows = spaceRows.filter((bot) => canViewBotRecord(bot, actor.userId, spaceOwner));
+    const rows = (
+      await readWithViewerThreads(prisma, where, actor.userId, () => read(where), visibleRows)
+    ).map(withViewerThread);
     const threadIds = rows.flatMap((bot) => (bot.thread ? [bot.thread.id] : []));
-    const profile = options.botId && rows[0]?.avatarSetPinned ? rows[0] : undefined;
-    const [bots, spaceOwner, callMessages, { previews, newestAt }, avatarOwner] = await Promise.all(
-      [
-        withLatestBotRuns(prisma, rows),
-        rows.some((bot) => bot.userId !== actor.userId)
-          ? isSpaceOwner(prisma, actor)
-          : Promise.resolve(false),
-        capabilities.phoneCallsEnabled && threadIds.length
-          ? prisma.message.findMany({
-              where: {
-                threadId: { in: threadIds },
-                createdAt: {
-                  gt: new Date(
-                    Date.now() -
-                      (capabilities.phoneCallRingSeconds ??
-                        phoneCallSettings().phoneCallRingSeconds) *
-                        1000,
-                  ),
-                },
-                role: "bot",
-                clientNonce: { startsWith: "call:", endsWith: ":request" },
+    const profile = options.detail && rows[0]?.avatarSetPinned ? rows[0] : undefined;
+    const [bots, callMessages, { previews, newestAt }, avatarOwner] = await Promise.all([
+      withLatestBotRuns(prisma, rows),
+      capabilities.phoneCallsEnabled && threadIds.length
+        ? prisma.message.findMany({
+            where: {
+              threadId: { in: threadIds },
+              createdAt: {
+                gt: new Date(
+                  Date.now() -
+                    (capabilities.phoneCallRingSeconds ??
+                      phoneCallSettings().phoneCallRingSeconds) *
+                      1000,
+                ),
               },
-              orderBy: { seq: "desc" },
-              distinct: ["threadId"],
-              select: { threadId: true, role: true, blocks: true },
-            })
-          : Promise.resolve([]),
-        botThreadPreviews(prisma, threadIds),
-        profile
-          ? prisma.user.findUnique({
-              where: { id: profile.userId },
-              select: { botAvatarSet: true },
-            })
-          : Promise.resolve(undefined),
-      ],
-    );
+              role: "bot",
+              clientNonce: { startsWith: "call:", endsWith: ":request" },
+            },
+            orderBy: { seq: "desc" },
+            distinct: ["threadId"],
+            select: { threadId: true, role: true, blocks: true },
+          })
+        : Promise.resolve([]),
+      botThreadPreviews(prisma, threadIds),
+      profile
+        ? prisma.user.findUnique({
+            where: { id: profile.userId },
+            select: { botAvatarSet: true },
+          })
+        : Promise.resolve(undefined),
+    ]);
     const callsByThread = new Map(callMessages.map((message) => [message.threadId, message]));
     return bots.map((bot) => {
       const threadId = bot.thread?.id;
@@ -404,12 +397,27 @@ export function createRepos(
         (threadId && newestAt.get(threadId)) || bot.updatedAt,
         ringingCall(threadId && callsByThread.has(threadId) ? [callsByThread.get(threadId)!] : []),
       );
+      const canManageAccess = canManageBotAccessRecord(bot, actor.userId, spaceOwner);
+      const canEdit = canEditBotRecord(bot, actor.userId, spaceOwner, bot.members?.[0]?.role);
       return {
         ...mapped,
+        isPrimary: bot.primaryForUserId === actor.userId,
+        proactiveEnabled: bot.primaryForUserId === actor.userId && bot.proactiveEnabled,
+        canBePrimary:
+          bot.space?.isDefault &&
+          bot.space.createdByUserId === actor.userId &&
+          bot.space.organization?.slug === personalOrganizationSlug(actor.userId) &&
+          bot.userId === actor.userId &&
+          isPrivateBot(bot) &&
+          !bot.archivedAt,
         threadStatus: threadRunStatus(bot.runs, mapped.threadId),
-        canChangeConversationMode: bot.userId === actor.userId || spaceOwner,
-        ...(options.botId !== undefined && {
+        canChangeConversationMode: canManageAccess,
+        canEdit,
+        canManageAccess,
+        ...(options.detail && {
           ...botHistory(bot),
+          speakInExternalMeetings: bot.speakInExternalMeetings,
+          speakInInternalMeetings: bot.speakInInternalMeetings,
           avatarSetPinned: bot.avatarSetPinned,
           defaultAvatarSet: avatarOwner ? resolveBotAvatarSet(avatarOwner.botAvatarSet) : undefined,
         }),
@@ -418,7 +426,7 @@ export function createRepos(
   }
 
   async function viewerBot(actor: Actor, botId: string): Promise<Bot> {
-    const [bot] = await readBotViews(actor, { botId });
+    const [bot] = await readBotViews(actor, { botId, detail: true });
     if (!bot) throw new IsolationError();
     return bot;
   }
@@ -438,26 +446,39 @@ export function createRepos(
     ) {
       const { name } = input;
       return prisma.$transaction(async (tx) => {
-        const target = input.botId
-          ? await tx.bot.findFirst({
-              where: {
-                id: input.botId,
-                spaceId: actor.spaceId,
-                archivedAt: null,
-              },
-              select: { id: true },
-            })
-          : input.groupId
-            ? await tx.chatGroup.findFirst({
-                where: {
-                  id: input.groupId,
-                  spaceId: actor.spaceId,
-                  archivedAt: null,
-                },
-                select: { id: true },
-              })
-            : null;
-        if ((input.botId || input.groupId) && !target) throw new IsolationError();
+        const spaceOwner = input.botId ? await safeIsSpaceOwner(tx, actor) : false;
+        let target: { id: string } | null = null;
+        if (input.botId) {
+          const targetBot = await tx.bot.findFirst({
+            where: {
+              id: input.botId,
+              spaceId: actor.spaceId,
+              archivedAt: null,
+              AND: [visibleBotWhere(actor.userId, spaceOwner)],
+            },
+            select: {
+              id: true,
+              userId: true,
+              conversationMode: true,
+              access: true,
+              spaceRole: true,
+            },
+          });
+          if (!targetBot) throw new IsolationError();
+          await assertCanChangeBot(tx, actor, targetBot);
+          target = targetBot;
+        } else if (input.groupId) {
+          const targetGroup = await tx.chatGroup.findFirst({
+            where: {
+              id: input.groupId,
+              spaceId: actor.spaceId,
+              archivedAt: null,
+            },
+            select: { id: true },
+          });
+          if (!targetGroup) throw new IsolationError();
+          target = targetGroup;
+        }
 
         // Sections belong to the space: a name another member already used is the same section
         // when filing a chat, or a conflict when creating a standalone section.
@@ -552,28 +573,41 @@ export function createRepos(
       });
     },
 
-    async listBots(actor: Actor, options: { archived?: boolean } = {}): Promise<ListedBot[]> {
-      return readBotViews(actor, options);
+    async listBots(
+      actor: Actor,
+      { archived, botId }: { archived?: boolean; botId?: string } = {},
+    ): Promise<ListedBot[]> {
+      return readBotViews(actor, { archived, botId });
     },
 
-    async getBotView(actor: Actor, botId: string): Promise<Bot> {
-      const [bot] = await readBotViews(actor, { botId });
-      if (!bot) throw new IsolationError();
-      return bot;
-    },
+    getBotView: viewerBot,
 
     listSpaceBotsForSpaces,
 
     async getBot(actor: Actor, botId: string, options: { includeArchived?: boolean } = {}) {
-      const bot = await prisma.bot.findFirst({
+      const row = await prisma.bot.findFirst({
         where: {
           id: botId,
           spaceId: actor.spaceId,
           ...(options.includeArchived ? {} : { archivedAt: null }),
         },
-        include: { thread: true, computer: true },
+        omit: { instructionHistory: true },
+        include: {
+          thread: true,
+          computer: true,
+          members: { where: { userId: actor.userId }, select: { role: true } },
+        },
       });
-      if (!bot) throw new IsolationError();
+      if (!row) throw new IsolationError();
+      const { members, ...bot } = row;
+      if (
+        botAccessOf(bot) === "selected" &&
+        bot.userId !== actor.userId &&
+        !(members && members.length > 0) &&
+        !(await safeIsSpaceOwner(prisma, actor))
+      ) {
+        throw new IsolationError();
+      }
       if (!isPrivateBot(bot)) return bot;
       // A private bot's chat for this member is theirs alone; the shared one stays out of reach.
       const threadId = await ensureMemberThread(prisma, {
@@ -627,10 +661,12 @@ export function createRepos(
       let thinkingLevel = input.thinkingLevel ?? null;
       let disabledBuiltinTools = input.disabledBuiltinTools ?? [];
       if (input.parentBotId) {
+        const spaceOwner = await safeIsSpaceOwner(prisma, actor);
         const parent = await prisma.bot.findFirst({
           where: {
             id: input.parentBotId,
             spaceId: actor.spaceId,
+            AND: [visibleBotWhere(actor.userId, spaceOwner)],
           },
         });
         if (!parent) throw new IsolationError();
@@ -673,8 +709,8 @@ export function createRepos(
           });
           // A bot follows its owner's default set unless created with another, which pins it.
           // Held until this bot commits, so a concurrent default change restyles it afterwards.
-          const [owner] = await tx.$queryRaw<{ botAvatarSet: string }[]>`
-            SELECT "botAvatarSet" FROM "user" WHERE id = ${actor.userId} FOR SHARE`;
+          const [owner] = await tx.$queryRaw<{ botAvatarSet: string; shortReplies: boolean }[]>`
+            SELECT "botAvatarSet", "shortReplies" FROM "user" WHERE id = ${actor.userId} FOR SHARE`;
           const defaultSet = owner
             ? resolveBotAvatarSet(owner.botAvatarSet)
             : DEFAULT_NEW_BOT_AVATAR_SET;
@@ -718,7 +754,7 @@ export function createRepos(
               notifyOnFinish: input.notifyOnFinish,
               dailyCheckIns: input.dailyCheckIns,
               fleetManagement: input.fleetManagement,
-              replyMode: input.replyMode,
+              replyMode: input.replyMode ?? (owner?.shortReplies === false ? "chat" : "messages"),
               conversationMode: input.conversationMode,
               color: avatar.color,
               avatarSet,
@@ -726,6 +762,8 @@ export function createRepos(
               position: (positions._max.position ?? -1) + 1,
               parentBotId: input.parentBotId ?? null,
               computerId: computer.id,
+              primaryForUserId: spawnKey === FIRST_BOT_SPAWN_KEY ? actor.userId : undefined,
+              access: spawnKey === FIRST_BOT_SPAWN_KEY ? "selected" : undefined,
               spawnKey,
               ...(modelLocked
                 ? {
@@ -819,18 +857,29 @@ export function createRepos(
           }
         }
       }
-      if (isPrivateBot(bot)) return viewerBot(actor, bot.id);
-      return { ...mapBot(bot), ...botHistory(bot) };
+      if (isPrivateBot(bot) || bot.userId !== actor.userId) return viewerBot(actor, bot.id);
+      return {
+        ...mapBot(bot),
+        ...botHistory(bot),
+        canChangeConversationMode: true,
+        canEdit: true,
+        canManageAccess: true,
+      };
     },
 
     async reorderBots(actor: Actor, botIds: string[], expectedBotIds?: string[]): Promise<void> {
       await withTransactionRetry(() =>
         prisma.$transaction(
           async (tx) => {
+            const spaceOwner = await safeIsSpaceOwner(tx, actor);
             const bots = await tx.bot.findMany({
-              where: { spaceId: actor.spaceId, archivedAt: null },
+              where: {
+                spaceId: actor.spaceId,
+                archivedAt: null,
+                AND: [visibleBotWhere(actor.userId, spaceOwner)],
+              },
               orderBy: [{ pinned: "desc" }, { position: "asc" }, { createdAt: "asc" }],
-              select: { id: true },
+              select: { id: true, position: true },
             });
             if (
               expectedBotIds &&
@@ -843,9 +892,15 @@ export function createRepos(
             if (existing.size !== botIds.length || botIds.some((id) => !existing.has(id))) {
               throw new IsolationError();
             }
+            // Reuse the visible bots' existing sorted position slots so hidden bots do not shift.
+            const sortedSlots = bots.map((bot) => bot.position).sort((a, b) => a - b);
+            const hasDistinctSlots = new Set(sortedSlots).size === sortedSlots.length;
+            const positions = hasDistinctSlots ? sortedSlots : botIds.map((_, index) => index);
             // Rosters are small. Write every position together so a partial list cannot be saved.
             await Promise.all(
-              botIds.map((id, position) => tx.bot.update({ where: { id }, data: { position } })),
+              botIds.map((id, index) =>
+                tx.bot.update({ where: { id }, data: { position: positions[index]! } }),
+              ),
             );
           },
           { isolationLevel: "Serializable" },
@@ -854,8 +909,13 @@ export function createRepos(
     },
 
     async setBotComputer(actor: Actor, botId: string, mode: ComputerMode): Promise<Bot> {
+      const spaceOwner = await safeIsSpaceOwner(prisma, actor);
       const bot = await prisma.bot.findFirst({
-        where: { id: botId, spaceId: actor.spaceId },
+        where: {
+          id: botId,
+          spaceId: actor.spaceId,
+          AND: [visibleBotWhere(actor.userId, spaceOwner)],
+        },
         include: { computer: true },
       });
       if (!bot?.computer) throw new IsolationError();
@@ -876,7 +936,13 @@ export function createRepos(
             botId,
             kind,
           });
-          await assertCanChangeLockedBot(tx, actor, botId);
+          const locked = await assertCanChangeLockedBot(tx, actor, botId);
+          if (mode === "team" && botAccessOf(locked) === "selected") {
+            throw new ClientError(
+              "CONFLICT",
+              "Bots with restricted access cannot use the Team Computer.",
+            );
+          }
           return tx.bot.update({
             where: { id: botId },
             data: { computerId: computer.id },
@@ -885,7 +951,7 @@ export function createRepos(
         }),
       );
       if (isPrivateBot(updated)) return viewerBot(actor, updated.id);
-      return { ...mapBot(updated), ...botHistory(updated) };
+      return viewerBot(actor, updated.id);
     },
   };
 }

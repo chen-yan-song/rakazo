@@ -94,15 +94,31 @@ describe("MCP app resource", () => {
     ).toBe(undefined);
   });
 
-  it("redacts the connection's credentials from the document", async () => {
+  it("redacts the connection's credentials from the document and the result", async () => {
+    // Written as JSON text, the quote is escaped and the credential no longer matches as is.
+    const secret = 'sk-"connection-secret';
+    const structuredContent = { token: secret };
     const app = await readMcpApp(
       "Weather",
       "ui://weather/app",
-      { content: [] },
-      async () => read({ text: "<p>token sk-connection-secret</p>" }),
-      ["sk-connection-secret"],
+      {
+        content: [
+          { type: "text", text: JSON.stringify(structuredContent) },
+          { type: "text", text: `Used ${secret}` },
+        ],
+        structuredContent,
+      },
+      async () => read({ text: `<p>token ${secret}</p>` }),
+      [secret],
     );
-    expect(app?.html).not.toContain("sk-connection-secret");
+    expect(JSON.stringify(app)).not.toContain("connection-secret");
+    expect(app?.result).toEqual({
+      content: [
+        { type: "text", text: null },
+        { type: "text", text: "Used [redacted]" },
+      ],
+      structuredContent: { token: "[redacted]" },
+    });
   });
 
   it("reads no app for a failed call, and a failed read only means no app", async () => {
@@ -132,6 +148,16 @@ describe("MCP app resource", () => {
     };
     expect(mcpAppViewResult(big)).toEqual({ content: [], structuredContent: { a: 1 } });
     expect(mcpAppViewResult({ content: "y".repeat(300_000) })).toEqual({ content: [] });
+
+    const repeated = { type: "text", text: null, annotations: { priority: 1 } };
+    expect(mcpAppViewResult({ content: [repeated], structuredContent: { a: 1 } })).toEqual({
+      content: [{ ...repeated, text: '{"a":1}' }],
+      structuredContent: { a: 1 },
+    });
+    const rows = { rows: "x".repeat(200_000) };
+    expect(
+      mcpAppViewResult({ content: [repeated], structuredContent: rows, _meta: { page: 1 } }),
+    ).toEqual({ content: [], structuredContent: rows, _meta: { page: 1 } });
   });
 });
 
@@ -183,7 +209,7 @@ describe("installed MCP server with an app", () => {
       }
       if (message.method === "tools/call") {
         return reply({
-          content: [{ type: "text", text: failCall ? "City not found" : "Sunny" }],
+          content: [{ type: "text", text: failCall ? "City not found" : '{"high":23}' }],
           structuredContent: failCall ? undefined : { high: 23 },
           isError: failCall,
         });
@@ -215,6 +241,11 @@ describe("installed MCP server with an app", () => {
     const provider = new InstalledConnectorProvider(
       {
         spacePolicy: { findUnique: async () => null },
+        space: {
+          findUniqueOrThrow: async () => ({
+            organization: { allowPersonalMcp: true, allowCustomApis: true },
+          }),
+        },
         capabilityInstall: {
           findFirst: vi.fn().mockResolvedValue(install),
           findMany: vi.fn().mockResolvedValue([install]),
@@ -238,16 +269,15 @@ describe("installed MCP server with an app", () => {
 
   const context = { spaceId: "space-1", userId: "user-1", signal: new AbortController().signal };
 
-  it("tells the server it shows apps and keeps app-only tools from the model", async () => {
+  it("does not advertise MCP Apps during initialize while keeping app-only tools from the model", async () => {
     const server = appServer();
     const tools = await server.provider.discoverTools(context as never);
     expect(tools.map((tool) => tool.name)).toEqual(["get_forecast"]);
     expect(tools[0]?.route?.appResourceUri).toBe("ui://weather/app");
-    expect(server.initializeParams[0]).toMatchObject({
-      capabilities: {
-        extensions: { "io.modelcontextprotocol/ui": { mimeTypes: [MCP_APP_MIME_TYPE] } },
-      },
-    });
+    expect(
+      (server.initializeParams[0] as { capabilities?: { extensions?: unknown } }).capabilities
+        ?.extensions,
+    ).toBeUndefined();
   });
 
   it("follows a successful call with its app, and a failed one with none", async () => {
@@ -273,7 +303,11 @@ describe("installed MCP server with an app", () => {
     expect(await call()).toEqual([
       {
         type: "result",
-        data: expect.objectContaining({ structuredContent: { high: 23 }, isError: false }),
+        data: expect.objectContaining({
+          content: [],
+          structuredContent: { high: 23 },
+          isError: false,
+        }),
       },
       {
         type: "app",
@@ -281,6 +315,11 @@ describe("installed MCP server with an app", () => {
           server: "Weather",
           html: APP_HTML,
           csp: { resourceDomains: ["https://cdn.weather.example"] },
+          // Some apps read only the text, so its place is kept for the card.
+          result: expect.objectContaining({
+            content: [{ type: "text", text: null }],
+            structuredContent: { high: 23 },
+          }),
         },
       },
     ]);

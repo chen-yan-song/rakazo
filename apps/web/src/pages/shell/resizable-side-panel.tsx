@@ -6,29 +6,36 @@ import { shouldIgnoreDismissEscape } from "./shell-shortcuts";
 import { useBotsSidebarWidth } from "./sidebar/sidebar-layout";
 
 const STORAGE_KEY = "rakazo:right-panel-width";
+const CHANGES_STORAGE_KEY = "rakazo:changes-panel-width";
 const MIN_WIDTH = 320;
 const DEFAULT_WIDTH = 384;
+const CHANGES_DEFAULT_WIDTH = 720;
 const ABSOLUTE_MAX = 1000;
+const CHANGES_ABSOLUTE_MAX = 1400;
 const MIN_CHAT_WIDTH = 320;
 const MD_BREAKPOINT = 768;
 const MOBILE_PANEL_MAX_WIDTH = 384; // Matches max-w-[384px] below.
 const MAX_VISIBLE_CHAT_WIDTH = 48;
 
-function maximumWidth(reservedLeadingPx: number, viewportWidth = window.innerWidth) {
+function maximumWidth(
+  reservedLeadingPx: number,
+  viewportWidth = window.innerWidth,
+  absoluteMax = ABSOLUTE_MAX,
+) {
   return Math.max(
     MIN_WIDTH,
-    Math.min(ABSOLUTE_MAX, viewportWidth - reservedLeadingPx - MIN_CHAT_WIDTH),
+    Math.min(absoluteMax, viewportWidth - reservedLeadingPx - MIN_CHAT_WIDTH),
   );
 }
 
-function readPreferredWidth() {
+function readPreferredWidth(storageKey = STORAGE_KEY, defaultWidth = DEFAULT_WIDTH, absoluteMax = ABSOLUTE_MAX) {
   try {
-    const saved = Number(localStorage.getItem(STORAGE_KEY));
-    if (saved >= MIN_WIDTH) return Math.min(ABSOLUTE_MAX, saved);
+    const saved = Number(localStorage.getItem(storageKey));
+    if (saved >= MIN_WIDTH) return Math.min(absoluteMax, saved);
   } catch {
     /* Storage may be disabled. */
   }
-  return DEFAULT_WIDTH;
+  return defaultWidth;
 }
 
 export function ResizableSidePanel({
@@ -49,23 +56,43 @@ export function ResizableSidePanel({
   onEscape?: () => void;
   children: ReactNode;
 }) {
+  const isChanges = panel === "changes";
+  const storageKey = isChanges ? CHANGES_STORAGE_KEY : STORAGE_KEY;
+  const absoluteMax = isChanges ? CHANGES_ABSOLUTE_MAX : ABSOLUTE_MAX;
   const reservedLeadingPx = useBotsSidebarWidth();
-  const [preferredWidth, setPreferredWidth] = useState(readPreferredWidth);
+  const [preferredWidth, setPreferredWidth] = useState(() =>
+    readPreferredWidth(
+      isChanges ? CHANGES_STORAGE_KEY : STORAGE_KEY,
+      isChanges ? CHANGES_DEFAULT_WIDTH : DEFAULT_WIDTH,
+      isChanges ? CHANGES_ABSOLUTE_MAX : ABSOLUTE_MAX,
+    ),
+  );
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
-  const maxWidth = maximumWidth(reservedLeadingPx, viewportWidth);
+  const maxWidth = maximumWidth(reservedLeadingPx, viewportWidth, absoluteMax);
   const overlay = viewportWidth - reservedLeadingPx < MIN_CHAT_WIDTH + MIN_WIDTH;
   const [dragging, setDragging] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
   const drag = useRef<{ x: number; width: number; direction: number } | null>(null);
   const width = Math.max(MIN_WIDTH, Math.min(maxWidth, preferredWidth));
 
+  // 切换面板类型时加载各自的宽度记忆（审查面板默认更宽，方便左右分栏）。
+  useEffect(() => {
+    setPreferredWidth(
+      readPreferredWidth(
+        isChanges ? CHANGES_STORAGE_KEY : STORAGE_KEY,
+        isChanges ? CHANGES_DEFAULT_WIDTH : DEFAULT_WIDTH,
+        isChanges ? CHANGES_ABSOLUTE_MAX : ABSOLUTE_MAX,
+      ),
+    );
+  }, [isChanges]);
+
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, String(preferredWidth));
+      localStorage.setItem(storageKey, String(preferredWidth));
     } catch {
       /* Storage may be disabled. */
     }
-  }, [preferredWidth]);
+  }, [preferredWidth, storageKey]);
 
   useEffect(() => {
     setViewportWidth(window.innerWidth);
@@ -96,7 +123,10 @@ export function ResizableSidePanel({
   useEventListener(open && onEscape ? document : null, "keydown", (event) => {
     if (!onEscape || shouldIgnoreDismissEscape(event)) return;
     const focused = document.activeElement;
-    if (focused && focused !== document.body && !panelRef.current?.contains(focused)) return;
+    if (focused && focused !== document.body && !panelRef.current?.contains(focused)) {
+      const controls = focused.getAttribute("aria-controls");
+      if (!controls || !panelRef.current?.contains(document.getElementById(controls))) return;
+    }
     event.preventDefault();
     onEscape();
   });
@@ -127,7 +157,9 @@ export function ResizableSidePanel({
   }
 
   function setWidthFromUser(next: number) {
-    setPreferredWidth(Math.max(MIN_WIDTH, Math.min(maximumWidth(reservedLeadingPx), next)));
+    setPreferredWidth(
+      Math.max(MIN_WIDTH, Math.min(maximumWidth(reservedLeadingPx, window.innerWidth, absoluteMax), next)),
+    );
   }
 
   return (
@@ -182,7 +214,7 @@ export function ResizableSidePanel({
               setWidthFromUser(MIN_WIDTH);
             } else if (event.key === "End") {
               event.preventDefault();
-              setWidthFromUser(maximumWidth(reservedLeadingPx));
+              setWidthFromUser(maximumWidth(reservedLeadingPx, window.innerWidth, absoluteMax));
             }
           }}
         />

@@ -3,6 +3,8 @@ import { Id, IsoDate } from "../ids.js";
 import { PageIconColorSchema } from "./pages.js";
 import { COLLECTION_NAME_MAX_LENGTH } from "./sidebar-pins.js";
 
+export const CALENDAR_COLLECTION_KIND = "calendar";
+
 const CollectionFieldTypeSchema = z.enum([
   "text",
   "number",
@@ -134,6 +136,7 @@ export const CreateCollectionInput = z.object({
 export type CreateCollectionInput = z.infer<typeof CreateCollectionInput>;
 
 export const UpdateCollectionInput = z.object({
+  expectedUpdatedAt: z.iso.datetime().optional(),
   collectionId: Id,
   name: z.string().trim().min(1).max(COLLECTION_NAME_MAX_LENGTH).optional(),
   icon: z.string().trim().max(40).nullable().optional(),
@@ -145,6 +148,7 @@ export type UpdateCollectionInput = z.infer<typeof UpdateCollectionInput>;
 
 export const ListCollectionRecordsInput = z.object({
   collectionId: Id,
+  recordId: Id.optional(),
   query: z.string().trim().max(200).optional(),
   includeArchived: z.boolean().optional(),
   limit: z.number().int().min(1).max(500).optional(),
@@ -171,7 +175,7 @@ export const ArchiveCollectionRecordInput = z.object({
 });
 export type ArchiveCollectionRecordInput = z.infer<typeof ArchiveCollectionRecordInput>;
 
-/** Default fields for a new CRM list created from web or mobile. */
+/** Default fields for a new list created from web or mobile. */
 export function defaultCollectionFields(
   labels: {
     title: string;

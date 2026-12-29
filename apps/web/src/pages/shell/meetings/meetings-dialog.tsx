@@ -1,28 +1,44 @@
 import { Trans, useLingui } from "@lingui/react/macro";
+import { useCountdown } from "@rakazo/chat-ui/hooks";
+import type { MeetingBot } from "@rakazo/chat-ui/in-person-meeting";
 import { canLeaveMeeting } from "@rakazo/contracts";
-import { meetingPlatformLabel, meetingStatusLabel, meetingTime } from "@rakazo/i18n/meeting";
+import { countdownLabel, timeAvailableLabel } from "@rakazo/i18n/billing";
+import {
+  meetingLinkNotice,
+  meetingPlatformLabel,
+  meetingStatusLabel,
+  meetingTime,
+} from "@rakazo/i18n/meeting";
 import { Button, Input } from "@rakazo/ui-web";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, ChevronRight } from "lucide-react";
+import { ArrowLeft, ChevronRight, Mic } from "lucide-react";
 import { useState } from "react";
 import { ErrorNotice } from "../../../components/ErrorNotice";
 import { OverlayDialog } from "../../../components/OverlayDialog";
 import { useSave, useSpaceQueries } from "../../../lib/query/query";
 import { errorDetails } from "../../../lib/query/user-error";
 import { useEventListener } from "../../../lib/use-event-listener";
+import { InPersonMeeting } from "./in-person-meeting";
 import { MeetingCalendar } from "./meeting-calendar";
+import { MeetingSetup } from "./meeting-setup";
 import { MeetingTranscript } from "./meeting-transcript";
+import { canRecordMeeting } from "./recording-support";
 
 export default function MeetingsDialog({
-  botId,
+  bot,
   showCalendar,
+  onToggleCalendar,
   onClose,
 }: {
-  botId: string;
+  bot: MeetingBot;
   showCalendar: boolean;
+  onToggleCalendar: () => void;
   onClose: () => void;
 }) {
+  const canRecord = canRecordMeeting();
+  const botId = bot.id;
   const { t } = useLingui();
+  const [destination, setDestination] = useState<MeetingBot>();
   const [selected, select] = useState<string>();
   const [url, setUrl] = useState("");
   const queries = useSpaceQueries();
@@ -43,13 +59,18 @@ export default function MeetingsDialog({
     ? undefined
     : list.data?.meetings.find((meeting) => meeting.id === selected && meeting.transcriptAvailable);
   const error = join.error ?? leave.error ?? list.error;
+  if (destination)
+    return (
+      <InPersonMeeting
+        bot={destination}
+        onClose={onClose}
+        onBack={() => setDestination(undefined)}
+      />
+    );
   return (
     <OverlayDialog
       onClose={onClose}
       size="md"
-      contentClassName="bg-dialog"
-      headerClassName="items-center px-6 pt-6 pb-4 sm:px-6 sm:pt-6"
-      bodyClassName="px-6 pt-0 pb-6 sm:px-6"
       headerLeading={
         activeTranscript ? (
           <Button
@@ -81,7 +102,9 @@ export default function MeetingsDialog({
               noValidate
               onSubmit={(event) => {
                 event.preventDefault();
-                if (url.trim() && !busy) join.run(url.trim());
+                if (!url.trim() || busy) return;
+                leave.reset();
+                join.run(url.trim());
               }}
             >
               <label htmlFor="meeting-link" className="font-medium">
@@ -92,7 +115,7 @@ export default function MeetingsDialog({
                   id="meeting-link"
                   type="url"
                   size="lg"
-                  aria-describedby="meeting-capture-notice"
+                  aria-describedby={url.trim() ? "meeting-capture-notice" : undefined}
                   autoComplete="off"
                   value={url}
                   disabled={busy}
@@ -105,20 +128,40 @@ export default function MeetingsDialog({
                   <Trans>Join meeting</Trans>
                 </Button>
               </div>
-              <p id="meeting-capture-notice" className="text-body-sm text-muted-foreground">
-                <Trans>Get permission to record and share the transcript with this Space.</Trans>
-              </p>
+              {list.data.availableSeconds !== undefined ? (
+                <p className="text-body-sm text-muted-foreground">
+                  {timeAvailableLabel(list.data.availableSeconds)}
+                </p>
+              ) : null}
+              {url.trim() ? (
+                <p
+                  id="meeting-capture-notice"
+                  role="status"
+                  className="text-body-sm text-muted-foreground"
+                >
+                  {meetingLinkNotice()}
+                </p>
+              ) : null}
             </form>
           ) : list.isPending ? (
             <p role="status" className="text-muted-foreground">
               <Trans>Loading meetings…</Trans>
             </p>
-          ) : list.data ? (
-            <p className="text-muted-foreground">
-              <Trans>Meeting joins are unavailable.</Trans>
-            </p>
+          ) : list.data && !list.error ? (
+            <MeetingSetup reason={list.data.setupRequired} />
           ) : null}
           {error ? <ErrorNotice error={errorDetails(error, t`Could not update meetings`)} /> : null}
+          {list.data?.enabled ? (
+            <MeetingCalendar botId={botId} open={showCalendar} onToggle={onToggleCalendar} />
+          ) : list.data && !list.error ? (
+            <MeetingSetup reason="calendar" />
+          ) : null}
+          {canRecord ? (
+            <Button variant="outline" size="lg" onClick={() => setDestination(bot)}>
+              <Mic />
+              <Trans>Record in-person meeting</Trans>
+            </Button>
+          ) : null}
           {!list.error && list.data?.meetings.length ? (
             <ul aria-label={t`Recent meetings`} className="divide-y border-t">
               {list.data.meetings.map((meeting) => {
@@ -141,6 +184,7 @@ export default function MeetingsDialog({
                       {meeting.error ? (
                         <p className="text-body-sm text-destructive">{meeting.error}</p>
                       ) : null}
+                      <MeetingCountdown endsAt={meeting.endsAt} />
                     </div>
                     {canRead ? (
                       <Button
@@ -155,7 +199,10 @@ export default function MeetingsDialog({
                       <Button
                         variant="outline"
                         disabled={busy}
-                        onClick={() => leave.run(meeting.id)}
+                        onClick={() => {
+                          join.reset();
+                          leave.run(meeting.id);
+                        }}
                       >
                         <Trans>Leave meeting</Trans>
                       </Button>
@@ -165,11 +212,19 @@ export default function MeetingsDialog({
               })}
             </ul>
           ) : null}
-          {list.data?.enabled ? (
-            <MeetingCalendar botId={botId} initiallyOpen={showCalendar} />
-          ) : null}
         </div>
       )}
     </OverlayDialog>
+  );
+}
+
+/** A short countdown before a bot leaves at the time its credits allow. */
+function MeetingCountdown({ endsAt }: { endsAt?: string }) {
+  const left = useCountdown(endsAt);
+  if (left === null) return null;
+  return (
+    <p role="timer" className="text-body-sm tabular-nums text-warning">
+      {countdownLabel(left)}
+    </p>
   );
 }

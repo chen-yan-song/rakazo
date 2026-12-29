@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { onError } from "@orpc/server";
 import { RPCHandler } from "@orpc/server/fetch";
-import { listVaultItems } from "@rakazo/adapters";
+import { FakeSandboxProvider, listVaultItems } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import {
@@ -131,6 +131,7 @@ describePostgres("shared spaces: invites and membership (PostgreSQL)", () => {
     installAuditEventStore(prisma);
     const deps = {
       prisma,
+      sandbox: new FakeSandboxProvider(),
       billing: { syncSeats },
       jobs: { cancel: cancelJob, enqueue: enqueueJob, enqueueManyIn: vi.fn(async () => undefined) },
       events: { ...createThreadEvents(prisma), notify },
@@ -244,6 +245,18 @@ describePostgres("shared spaces: invites and membership (PostgreSQL)", () => {
         },
       }),
     ).resolves.toMatchObject({ role: "guest" });
+    const inbox = await call(invitee.actor, "spaces/list", { inbox: true });
+    expect(inbox.json.spaces).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: invitee.spaceId,
+          inboxOrganizationId: invitee.organizationId,
+        }),
+      ]),
+    );
+    const guest = (inbox.json.spaces as { id: string }[]).find((space) => space.id === home);
+    expect(guest).toBeDefined();
+    expect(guest).not.toHaveProperty("inboxOrganizationId");
     // Joining one Space never opens the owner's personal default Space.
     await expect(
       system.spaceMember.findUnique({
@@ -407,7 +420,13 @@ describePostgres("shared spaces: invites and membership (PostgreSQL)", () => {
         name: "Groceries",
         prompt: "List groceries",
         computerPromptHash: "invitee-approved",
-        crons: ["0 9 * * 1"],
+        crons: [],
+        watch: {
+          kind: "tool",
+          tool: "list_items",
+          installId: "invitee-install",
+          args: { list: "groceries" },
+        },
         watchState: { fingerprint: "invitee-account" },
         accountFailures: 3,
       },
@@ -494,9 +513,8 @@ describePostgres("shared spaces: invites and membership (PostgreSQL)", () => {
     await expect(
       system.chatGroup.findUniqueOrThrow({ where: { id: group.id } }),
     ).resolves.toMatchObject({ userId: owner.id, sectionId: movedSection.id });
-    await expect(
-      system.routine.findUniqueOrThrow({ where: { id: routine.id } }),
-    ).resolves.toMatchObject({
+    const transferred = await system.routine.findUniqueOrThrow({ where: { id: routine.id } });
+    expect(transferred).toMatchObject({
       userId: owner.id,
       // The member approved it for their own computer, not the owner's.
       computerPromptHash: null,
@@ -504,6 +522,21 @@ describePostgres("shared spaces: invites and membership (PostgreSQL)", () => {
       nextRunAt: null,
       watchState: null,
       accountFailures: 0,
+    });
+    const resume = (tool?: string) =>
+      call(inSpace(owner.actor, home), "routines/update", {
+        routineId: routine.id,
+        active: true,
+        ...(tool ? { watch: { kind: "tool", tool, args: {} } } : {}),
+      });
+    expect((await resume()).status).toBe(400);
+    expect((await resume("list_items")).status).toBe(400);
+    expect((await resume("list_orders")).status).toBe(200);
+    expect(transferred.watch).toEqual({
+      routeKey: "transferred",
+      kind: "tool",
+      tool: "list_items",
+      args: { list: "groceries" },
     });
     await expect(
       system.botSection.findUnique({ where: { id: mergedSection.id } }),
@@ -595,15 +628,12 @@ describePostgres("shared spaces: invites and membership (PostgreSQL)", () => {
       data: { spaceId: home, botId: bot.id, userId: owner.id },
     });
     async function runAs(userId: string, status: string) {
-      const task = await system.task.create({
-        data: { spaceId: home, botId: bot.id, threadId: thread.id, userId, prompt: "Hi", status },
-      });
       return system.run.create({
         data: {
           spaceId: home,
           botId: bot.id,
           threadId: thread.id,
-          taskId: task.id,
+          prompt: "Hi",
           userId,
           status,
           trigger: "user",
@@ -629,7 +659,7 @@ describePostgres("shared spaces: invites and membership (PostgreSQL)", () => {
         leaseOwner: null,
       });
       await expect(
-        system.task.findUniqueOrThrow({ where: { id: run.taskId } }),
+        system.run.findUniqueOrThrow({ where: { taskId: run.taskId } }),
       ).resolves.toMatchObject({ status: "cancelled" });
       expect(cancelJob).toHaveBeenCalledWith(expect.stringContaining(run.id));
     }
@@ -656,22 +686,13 @@ describePostgres("shared spaces: invites and membership (PostgreSQL)", () => {
     const thread = await system.thread.create({
       data: { spaceId: home, botId: bot.id, userId: owner.id },
     });
-    const task = await system.task.create({
-      data: {
-        spaceId: home,
-        botId: bot.id,
-        threadId: thread.id,
-        userId: busy.id,
-        prompt: "Hi",
-        status: "running",
-      },
-    });
+
     const running = await system.run.create({
       data: {
         spaceId: home,
         botId: bot.id,
         threadId: thread.id,
-        taskId: task.id,
+        prompt: "Hi",
         userId: busy.id,
         status: "running",
         trigger: "user",
@@ -735,12 +756,14 @@ describePostgres("shared spaces: invites and membership (PostgreSQL)", () => {
     const spaces = listed.json.spaces as Array<Record<string, unknown>>;
     expect(spaces.find((space) => space.id === invitee.spaceId)).toMatchObject({
       shared: false,
+      inHomeOrganization: true,
       isDefault: true,
       canRename: true,
     });
     expect(spaces.find((space) => space.id === home)).toMatchObject({
       name: "Home",
       shared: true,
+      inHomeOrganization: false,
       isDefault: false,
       canRename: false,
       canDelete: false,
@@ -971,9 +994,20 @@ describePostgres("shared spaces: invites and membership (PostgreSQL)", () => {
       botId: bot.id,
     });
     expect(ownerStatus.json).not.toHaveProperty("controlledByOther");
+    // A member may not drive a Team Computer at all; a Space owner still can't take it while
+    // another person holds it.
     await expect(call(asInvitee, "computer/takeover", { botId: bot.id })).resolves.toMatchObject({
-      status: 409,
+      status: 403,
     });
+    const coOwner = await person("co-owner");
+    await call(coOwner.actor, "spaces/invites/accept", { token: await invite(owner, home) });
+    await system.spaceMember.updateMany({
+      where: { spaceId: home, userId: coOwner.id },
+      data: { role: "owner" },
+    });
+    await expect(
+      call(inSpace(coOwner.actor, home), "computer/takeover", { botId: bot.id }),
+    ).resolves.toMatchObject({ status: 409 });
     // Handing back a screen someone else holds changes nothing.
     await expect(call(asInvitee, "computer/release", { botId: bot.id })).resolves.toMatchObject({
       status: 200,
@@ -1015,22 +1049,13 @@ describePostgres("shared spaces: invites and membership (PostgreSQL)", () => {
     const thread = await system.thread.create({
       data: { spaceId: home, botId: bot.id, userId: owner.id },
     });
-    const task = await system.task.create({
-      data: {
-        spaceId: home,
-        botId: bot.id,
-        threadId: thread.id,
-        userId: owner.id,
-        prompt: "Shop",
-        status: "running",
-      },
-    });
+
     await system.run.create({
       data: {
         spaceId: home,
         botId: bot.id,
         threadId: thread.id,
-        taskId: task.id,
+        prompt: "Shop",
         userId: owner.id,
         status: "running",
         trigger: "user",
@@ -1059,22 +1084,12 @@ describePostgres("shared spaces: invites and membership (PostgreSQL)", () => {
     const helperThread = await system.thread.create({
       data: { spaceId: home, helperBotId: otherBot.id, userId: invitee.id },
     });
-    const helperTask = await system.task.create({
-      data: {
-        spaceId: home,
-        botId: otherBot.id,
-        threadId: helperThread.id,
-        userId: invitee.id,
-        prompt: "Compare menus",
-        status: "running",
-      },
-    });
     const ownHelper = await system.run.create({
       data: {
         spaceId: home,
         botId: otherBot.id,
         threadId: helperThread.id,
-        taskId: helperTask.id,
+        prompt: "Compare menus",
         userId: invitee.id,
         status: "running",
         trigger: "helper",

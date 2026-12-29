@@ -8,6 +8,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
 const rpcMock = vi.hoisted(() => ({
+  me: vi.fn(),
   trustedLinkSites: { list: vi.fn(), trust: vi.fn(), remove: vi.fn() },
 }));
 vi.mock("../../lib/query/rpc", () => ({
@@ -63,6 +64,8 @@ async function render(userId: string | null) {
 }
 
 it("常规外链默认直接放行，不弹出确认框", async () => {
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  rpcMock.me.mockResolvedValue({ chatPreferences: { openLinksWithoutPrompt: false } });
   rpcMock.trustedLinkSites.list.mockResolvedValue([]);
   const view = await render("user-1");
   await vi.waitFor(() => expect(rpcMock.trustedLinkSites.list).toHaveBeenCalled());
@@ -107,6 +110,26 @@ it("带 @ 认证伪装的可疑外链仍弹窗确认并支持信任", async () =
   };
   document.addEventListener("click", record);
   await act(async () => view.links()[2]?.click());
+  expect(prevented).toBe(false);
+  expect(document.querySelector("[role='alertdialog']")).toBeNull();
+  document.removeEventListener("click", record);
+  await view.cleanup();
+});
+
+it("opens any site directly once the account turned the prompt off", async () => {
+  rpcMock.me.mockResolvedValue({ chatPreferences: { openLinksWithoutPrompt: true } });
+  rpcMock.trustedLinkSites.list.mockResolvedValue([]);
+  const view = await render("user-1");
+  await vi.waitFor(() => expect(rpcMock.me).toHaveBeenCalled());
+  await act(flush);
+
+  let prevented: boolean | undefined;
+  const record = (event: MouseEvent) => {
+    prevented = event.defaultPrevented;
+    event.preventDefault();
+  };
+  document.addEventListener("click", record);
+  await act(async () => view.links()[0]?.click());
   expect(prevented).toBe(false);
   expect(document.querySelector("[role='alertdialog']")).toBeNull();
   document.removeEventListener("click", record);

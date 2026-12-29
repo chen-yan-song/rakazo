@@ -32,9 +32,7 @@ describePostgres("read_usage (PostgreSQL)", () => {
         data: { userId: me.userId, spaceId: me.spaceId, color: "ink", name: "Helper" },
       });
       const scope = { spaceId: me.spaceId, userId: me.userId, botId: me.botId };
-      const task = await system.task.create({
-        data: { ...scope, threadId: me.threadId, prompt: "Fixture", status: "completed" },
-      });
+
       const digest = await system.routine.create({
         data: {
           ...scope,
@@ -50,7 +48,7 @@ describePostgres("read_usage (PostgreSQL)", () => {
           data: {
             ...scope,
             threadId: me.threadId,
-            taskId: task.id,
+            prompt: "Fixture",
             trigger: "routine",
             routineId: digest.id,
             status,
@@ -74,7 +72,7 @@ describePostgres("read_usage (PostgreSQL)", () => {
             runId: data.runId,
             provider: "example",
             model: data.model,
-            inputTokens: 100,
+            inputTokens: data.model === "unpriced" ? null : 100,
             outputTokens: 20,
             totalTokens: 120,
             costUsd: data.costUsd,
@@ -94,9 +92,12 @@ describePostgres("read_usage (PostgreSQL)", () => {
       if ("error" in result) throw new Error(result.error);
       expect(result.totals).toMatchObject({
         calls: 4,
-        input_tokens: 400,
+        input_tokens: 300,
+        input_tokens_partial: true,
         output_tokens: 80,
-        cost_usd: null,
+        total_tokens: 480,
+        cost_usd: expect.closeTo(0.52),
+        cost_partial: true,
         unpriced_calls: 1,
       });
       expect(result.top_models_by_calls[0]).toMatchObject({ model: "small", calls: 2 });
@@ -140,7 +141,7 @@ describePostgres("read_usage (PostgreSQL)", () => {
           data: {
             ...scope,
             threadId: me.threadId,
-            taskId: task.id,
+            prompt: "Fixture",
             trigger: "routine",
             routineId: busy.id,
             status: "completed",
@@ -167,9 +168,6 @@ describePostgres("read_usage (PostgreSQL)", () => {
         }),
       );
       const scope = { spaceId: me.spaceId, userId: me.userId, botId: me.botId };
-      const task = await system.task.create({
-        data: { ...scope, threadId: me.threadId, prompt: "Fixture", status: "completed" },
-      });
       const routine = (name: string) =>
         system.routine.create({
           data: { ...scope, threadId: me.threadId, name, prompt: "Fixture", crons: ["0 8 * * *"] },
@@ -187,7 +185,7 @@ describePostgres("read_usage (PostgreSQL)", () => {
           data: {
             ...scope,
             threadId: me.threadId,
-            taskId: task.id,
+            prompt: "Fixture",
             trigger: "routine",
             status: "completed",
             ...data,

@@ -1,5 +1,6 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { MailLabelDto, MailMailboxDto, MailThreadDetailDto } from "@rakazo/contracts";
+import { formatMailTimestamp } from "@rakazo/core";
 import {
   Badge,
   Button,
@@ -32,36 +33,13 @@ import {
   Tag,
 } from "lucide-react";
 import type { RefObject } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { IconTooltip } from "../../../components/IconTooltip";
+import { WindowChrome } from "../../../components/WindowChrome";
+import { desktopBridge } from "../../../lib/platform/desktop";
 import { useSave } from "../../../lib/query/query";
 import { EmailBodyFrame } from "./EmailBodyFrame";
-
-export function formatMailTimestamp(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const now = new Date();
-  const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-  if (sameDay) {
-    return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-  }
-  const sameYear = date.getFullYear() === now.getFullYear();
-  return date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    ...(sameYear ? {} : { year: "numeric" }),
-  });
-}
-
-function parseRecipientInput(raw: string): string[] {
-  return raw
-    .split(/[,;\s]+/)
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-}
+import { parseRecipientInput } from "./recipient-input";
 
 export function ThreadViewer({
   detail,
@@ -74,6 +52,7 @@ export function ThreadViewer({
   onToggleRead,
   onUpdateLabels,
   onSent,
+  besideRail = false,
   replyInputRef,
 }: {
   detail: MailThreadDetailDto;
@@ -86,6 +65,7 @@ export function ThreadViewer({
   onToggleRead: (read: boolean, throughMessageId: string) => void;
   onUpdateLabels: (labelIds: string[]) => void;
   onSent: () => void;
+  besideRail?: boolean;
   replyInputRef?: RefObject<HTMLTextAreaElement | null>;
 }) {
   const { t } = useLingui();
@@ -127,6 +107,9 @@ export function ThreadViewer({
     <div className="flex h-full flex-col">
       <header className="flex items-center justify-between gap-3 border-b border-border px-6 py-3.5">
         <div className="flex min-w-0 items-center gap-2">
+          {besideRail && desktopBridge() ? (
+            <WindowChrome besideRail className="max-md:hidden" />
+          ) : null}
           <IconTooltip label={t`Back (Esc)`}>
             <Button variant="ghost" size="icon" aria-label={t`Back`} onClick={onBack}>
               <ArrowLeft className="size-4" />
@@ -188,7 +171,7 @@ export function ThreadViewer({
                         <div
                           key={label.id}
                           className={`flex items-center gap-2 rounded-md px-2 py-1.5 text-body-sm hover:bg-accent ${
-                            labelsPending ? "pointer-events-none opacity-50" : ""
+                            labelsPending ? "pointer-events-none" : ""
                           }`}
                         >
                           <Checkbox
@@ -204,7 +187,9 @@ export function ThreadViewer({
                           />
                           <label
                             htmlFor={checkboxId}
-                            className="min-w-0 flex-1 cursor-pointer truncate"
+                            className={`min-w-0 flex-1 truncate ${
+                              labelsPending ? "cursor-not-allowed opacity-50" : "cursor-pointer"
+                            }`}
                           >
                             {label.name}
                           </label>
@@ -331,6 +316,7 @@ export function ComposeMailDialog({
   onSent: () => void;
 }) {
   const { t } = useLingui();
+  const fieldId = useId();
   const [mailboxId, setMailboxId] = useState(defaultMailboxId);
   const [toRaw, setToRaw] = useState("");
   const [ccRaw, setCcRaw] = useState("");
@@ -368,7 +354,7 @@ export function ComposeMailDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[calc(100%-2rem)] overflow-y-auto sm:max-w-[600px]">
+      <DialogContent className="max-h-[calc(100%-2rem)] overflow-y-auto pointer-fine:max-h-[calc(100%-5rem)] sm:max-w-[600px]">
         <DialogHeader>
           <DialogTitle>
             <Trans>New email</Trans>
@@ -390,10 +376,11 @@ export function ComposeMailDialog({
           <FieldGroup>
             {mailboxes.length > 1 ? (
               <Field>
-                <FieldLabel>
+                <FieldLabel htmlFor={`${fieldId}-from`}>
                   <Trans>From</Trans>
                 </FieldLabel>
                 <OptionSelect
+                  id={`${fieldId}-from`}
                   value={mailboxId}
                   onValueChange={setMailboxId}
                   options={mailboxes.map((m) => ({
@@ -404,10 +391,11 @@ export function ComposeMailDialog({
               </Field>
             ) : null}
             <Field>
-              <FieldLabel>
+              <FieldLabel htmlFor={`${fieldId}-to`}>
                 <Trans>To</Trans>
               </FieldLabel>
               <Input
+                id={`${fieldId}-to`}
                 value={toRaw}
                 onChange={(event) => setToRaw(event.target.value)}
                 placeholder="name@example.com"
@@ -415,30 +403,33 @@ export function ComposeMailDialog({
               />
             </Field>
             <Field>
-              <FieldLabel>
+              <FieldLabel htmlFor={`${fieldId}-cc`}>
                 <Trans>Cc</Trans>
               </FieldLabel>
               <Input
+                id={`${fieldId}-cc`}
                 value={ccRaw}
                 onChange={(event) => setCcRaw(event.target.value)}
                 placeholder={t`Optional`}
               />
             </Field>
             <Field>
-              <FieldLabel>
+              <FieldLabel htmlFor={`${fieldId}-subject`}>
                 <Trans>Subject</Trans>
               </FieldLabel>
               <Input
+                id={`${fieldId}-subject`}
                 value={subject}
                 onChange={(event) => setSubject(event.target.value)}
                 required
               />
             </Field>
             <Field>
-              <FieldLabel>
+              <FieldLabel htmlFor={`${fieldId}-message`}>
                 <Trans>Message</Trans>
               </FieldLabel>
               <Textarea
+                id={`${fieldId}-message`}
                 rows={6}
                 value={text}
                 onChange={(event) => setText(event.target.value)}

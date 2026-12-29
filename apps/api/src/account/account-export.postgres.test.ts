@@ -22,6 +22,7 @@ import {
 import { unzipSync, zipSync } from "fflate";
 import { Hono } from "hono";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { exportBotManifest } from "../bots/bot-export.js";
 import { mountAccountExportRoute } from "./account-export.js";
 import { importAccount } from "./account-import.js";
 
@@ -263,23 +264,6 @@ describePostgres("account export (PostgreSQL)", () => {
           },
         ],
       });
-      for (const spaceId of [ownedSpace, sharedSpace]) {
-        const board = await prisma.board.create({ data: { spaceId, name: `Board ${spaceId}` } });
-        const ticket = await prisma.ticket.create({
-          data: {
-            boardId: board.id,
-            spaceId,
-            number: 1,
-            title: `Ticket in ${spaceId}`,
-            assigneeBotId: spaceId === ownedSpace ? `mine-${suffix}` : `theirs-${suffix}`,
-            createdByUserId: spaceId === ownedSpace ? exporter : other,
-            archivedAt: spaceId === ownedSpace ? new Date("2026-06-01T00:00:00.000Z") : null,
-          },
-        });
-        await prisma.ticketComment.create({
-          data: { ticketId: ticket.id, spaceId, authorUserId: exporter, body: "Looks good" },
-        });
-      }
     }),
   );
 
@@ -293,6 +277,65 @@ describePostgres("account export (PostgreSQL)", () => {
     });
     await db.prisma.$disconnect();
     await db.pool.end();
+  });
+
+  it("keeps later encrypted bot documents if the last row of a page disappears", async () => {
+    await runAsSystem("test fixture", async () => {
+      const botId = `mine-${suffix}`;
+      const thread = await prisma.thread.findFirstOrThrow({ where: { botId } });
+      const docs = Array.from({ length: 257 }, (_, i) => ({
+        id: `doc-${suffix}-${String(i).padStart(3, "0")}`,
+        spaceId: ownedSpace,
+        userId: exporter,
+        botId,
+        scope: "bot",
+        path: `note-${i}.md`,
+        content: `Note ${i}`,
+      }));
+      await prisma.memoryDocument.createMany({ data: docs });
+      try {
+        const reader = prisma.$extends({
+          query: {
+            memoryDocument: {
+              async findMany({ args, query }) {
+                const rows = await query(args);
+                await prisma.memoryDocument.deleteMany({ where: { id: docs[255]!.id } });
+                return rows;
+              },
+            },
+          },
+        });
+        const manifest = await exportBotManifest(
+          {
+            prisma: reader as unknown as PrismaClient,
+            home: { exportHome: async function* () {} },
+          },
+          {
+            userId: exporter,
+            spaceId: ownedSpace,
+            email: "export@example.test",
+            isDeploymentOwner: false,
+          },
+          {
+            id: botId,
+            name: "Writer",
+            description: "",
+            instructions: "",
+            color: "#22C55E",
+            avatarSet: "graphic",
+            thread,
+            computer: { homeKey: "home", scope: "team" },
+          } as Parameters<typeof exportBotManifest>[2],
+        );
+        expect(await prisma.memoryDocument.count({ where: { botId } })).toBe(256);
+        expect(manifest.memory.at(-1)?.content).toBe("Note 256");
+        expect(manifest.history[0]?.blocks).toEqual([
+          { kind: "text", text: "The codeword is MARIGOLD" },
+        ]);
+      } finally {
+        await prisma.memoryDocument.deleteMany({ where: { botId } });
+      }
+    });
   });
 
   it("refuses a link once the account is deactivated", async () => {
@@ -365,9 +408,6 @@ describePostgres("account export (PostgreSQL)", () => {
       "memory_document",
       "memory_revision",
       "agent_skill",
-      "board",
-      "ticket",
-      "ticket_comment",
     ]);
     const owns = <T extends AccountExportRecord["type"]>(type: T) =>
       owned.filter(
@@ -400,10 +440,6 @@ describePostgres("account export (PostgreSQL)", () => {
     expect(owns("memory_document")[0]!.content).toBe("Remember TANGERINE");
     expect(owns("memory_revision")[0]!.content).toBe("Remember TANGERINE");
     expect(owns("artifact").map((artifact) => artifact.version)).toEqual([1, 2]);
-    expect(owns("ticket")[0]).toMatchObject({
-      assigneeBotId: `mine-${suffix}`,
-      createdByExporter: true,
-    });
     for (const artifact of owns("artifact"))
       expect(entries[accountExportPaths.artifact(ownedSpace, artifact.id)]).toBeDefined();
     const rawBlocks = await db.pool.query<{ blocks: string }>(
@@ -443,6 +479,52 @@ describePostgres("account export (PostgreSQL)", () => {
       expect(listed).not.toContain(late.id);
     } finally {
       await runAsSystem("test fixture", () => prisma.artifact.delete({ where: { id: late.id } }));
+    }
+  });
+
+  it("leaves out memory revisions saved after the document was read", async () => {
+    const source = await readAccountExport(prisma, exporter);
+    const owned = source.spaces.find((space) => space.id === ownedSpace)!;
+    const revisions: number[] = [];
+    const doc = await runAsSystem("test fixture", () =>
+      prisma.memoryDocument.create({
+        data: {
+          spaceId: ownedSpace,
+          userId: exporter,
+          scope: "user",
+          path: "live.md",
+          content: "first",
+        },
+      }),
+    );
+    try {
+      await runAsSystem("test fixture", () =>
+        prisma.memoryRevision.create({
+          data: { documentId: doc.id, revision: 1, content: "first" },
+        }),
+      );
+      for await (const record of owned.records()) {
+        if (record.type === "memory_document" && record.id === doc.id) {
+          await runAsSystem("test fixture", () =>
+            prisma.$transaction(async (tx) => {
+              await tx.memoryDocument.update({
+                where: { id: doc.id },
+                data: { revision: 2, content: "second" },
+              });
+              await tx.memoryRevision.create({
+                data: { documentId: doc.id, revision: 2, content: "second" },
+              });
+            }),
+          );
+        }
+        if (record.type === "memory_revision" && record.documentId === doc.id)
+          revisions.push(record.revision);
+      }
+      expect(revisions).toEqual([1]);
+    } finally {
+      await runAsSystem("test fixture", () =>
+        prisma.memoryDocument.delete({ where: { id: doc.id } }),
+      );
     }
   });
 
@@ -701,6 +783,10 @@ describePostgres("account export (PostgreSQL)", () => {
         });
       };
       const ownChat = await chat(member, ownBot, "Own bot hears AMBER");
+      // A private bot's mute lives on the member's own chat with it.
+      await prisma.threadRead.create({
+        data: { threadId: ownChat, userId: member, spaceId: space, muted: true },
+      });
       await chat(member, teamBot, "Team bot hears COBALT");
       await chat(teammate, teamBot, "Teammate whispers VERMILION");
       await chat(teammate, ownBot, "Teammate tells your bot OCHRE");
@@ -749,6 +835,9 @@ describePostgres("account export (PostgreSQL)", () => {
     expect(
       records.find((record) => record.type === "member_memory_revision" && record.sourceThreadId),
     ).toMatchObject({ sourceThreadId: seeded.ownChat });
+    expect(records.find((record) => record.type === "bot" && record.id === ownBot)).toMatchObject({
+      muted: true,
+    });
 
     const root = await mkdtemp(path.join(tmpdir(), "rakazo-account-private-"));
     const noop = new Proxy({}, { get: () => async () => undefined });

@@ -37,6 +37,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import Svg, { Path } from "react-native-svg";
 import { NativeActionButton } from "../components/native/native-action-button";
 import { SocialSignInButtons } from "../components/settings/social-sign-in-buttons";
+import { AppMark } from "../components/ui/app-mark";
 import { currentApiBase } from "../lib/api/api";
 import { switchAccount } from "../lib/api/api-server";
 import { displayApiHost, usesCustomApiBase } from "../lib/api/endpoint";
@@ -377,6 +378,9 @@ export default function SignIn() {
                     </Text>
                   </Pressable>
                 ) : null}
+                <View style={{ alignItems: "center", marginBottom: 16 }}>
+                  <AppMark />
+                </View>
                 <Text
                   accessibilityRole="header"
                   style={{
@@ -392,13 +396,11 @@ export default function SignIn() {
                       ? t`Welcome to Rakazo`
                       : presented && mode === "in"
                         ? t`Welcome back`
-                        : presented && mode === "up"
+                        : mode === "up"
                           ? t`Create your account`
                           : mode === "in"
                             ? t`Sign in to Rakazo`
-                            : mode === "up"
-                              ? t`Sign up for Rakazo`
-                              : t`Reset your password`}
+                            : t`Reset your password`}
                 </Text>
                 {chooser ? (
                   <Text
@@ -609,6 +611,8 @@ export default function SignIn() {
                         <TextInput
                           autoCapitalize="none"
                           autoComplete="email"
+                          autoCorrect={false}
+                          spellCheck={false}
                           keyboardType="email-address"
                           placeholder={t`Email`}
                           placeholderTextColor={tokens.mutedForeground}
@@ -701,7 +705,7 @@ export default function SignIn() {
                                 : mode === "in"
                                   ? t`Sign in`
                                   : mode === "up"
-                                    ? t`Sign up`
+                                    ? t`Create account`
                                     : t`Send reset link`
                           }
                           onPress={() => void submit()}
@@ -789,6 +793,18 @@ export default function SignIn() {
                 </Text>
               </Pressable>
             ) : null}
+            {!custom && !returnTo && !codeStep && mode !== "forgot" ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={pending}
+                onPress={() => router.push("/pair")}
+                style={{ alignItems: "center", paddingHorizontal: 24, paddingVertical: 12 }}
+              >
+                <Text style={{ color: tokens.foreground, fontSize: 15, fontWeight: "600" }}>
+                  {t`Pair with computer`}
+                </Text>
+              </Pressable>
+            ) : null}
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={
@@ -796,7 +812,7 @@ export default function SignIn() {
                   ? t`Custom server ${ph({ host: displayApiHost(apiBase) })}`
                   : t`Use a custom server`
               }
-              hitSlop={12}
+              hitSlop={{ bottom: 12 }}
               onPress={() => router.push("/server")}
               style={{
                 alignItems: "center",

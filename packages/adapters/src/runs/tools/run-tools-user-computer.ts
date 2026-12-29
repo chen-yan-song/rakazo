@@ -1,10 +1,8 @@
 import path from "node:path";
 import type { AgentToolExecutionResult, ProcessEvent } from "@rakazo/adapter-kit";
-import type { ApprovalMode } from "@rakazo/core";
 import { redactSecrets } from "@rakazo/core";
 import { sandboxCommandTimeoutMs } from "@rakazo/core/node/sandbox-command";
 import { bestEffort, getLogger } from "@rakazo/logging";
-import { z } from "zod";
 import { internalAgentToolResult } from "../../approvals/approval-effect.js";
 import type { HostComputerEnvironment } from "../../computers/host/host-computer-protocol.js";
 import { nativeShellCommandArgv } from "../../computers/host/native-shell.js";
@@ -28,11 +26,21 @@ import type {
   HostScreenActResult,
   HostScreenObservation,
 } from "../../computers/screens/host-screen.js";
-import { HOST_SCREEN_MAX_ACTIONS, hostScreenAction } from "../../computers/screens/host-screen.js";
+import {
+  hostScreenMethods,
+  screenTargetError,
+  windowsScreenActionError,
+} from "../../computers/screens/host-screen.js";
 import { USE_TOOL } from "../../tools/builtin.tool-definition.js";
 import type { RunContext } from "../assembly/run-context.js";
-import { isRunTaintedBeyondOwnComputer } from "../assembly/run-context.js";
+import {
+  buildGitDiffProbeCommand,
+  commandMightModifyFiles,
+  extractGitRepoCandidates,
+  parseGitDiffToFileChanges,
+} from "./git-diff-capture.js";
 import type { ToolCall } from "./run-tool-gate.js";
+import { mergeAndPublishRunFileChanges } from "./run-tools-files.js";
 
 export {
   hasScreenControl,
@@ -71,69 +79,6 @@ export function userComputerOwner(input: {
   return allowed ? input.runUserId : undefined;
 }
 
-/**
- * The user's own computer asks a person first in Ask and Auto, whatever the rules allow, until they
- * choose "Allow in this space"; Never ask runs it, since pairing was consent, and a block refuses it. These tools run
- * only in the user's own runs (see userComputerOwner), so any effect of them past "intended" in
- * this space traces back to that approval. Removing every paired computer ends it, so pairing again
- * asks again. Screen control is approved per app. A routine runs unattended, so once it has read
- * outside content, such as a fetched page, every call asks again whatever the mode or earlier
- * approvals. The owner's own computer output does not count, so a routine can take several steps.
- */
-export async function userComputerGate(
-  ctx: RunContext,
-  blocked: boolean,
-  name: string,
-  args: Record<string, unknown>,
-  mode: ApprovalMode,
-): Promise<"deny" | "allow" | "ask"> {
-  if (blocked) return "deny";
-  if (ctx.run.trigger === "routine" && (await isRunTaintedBeyondOwnComputer(ctx))) return "ask";
-  // Pairing the desktop was the owner's consent; Never ask does not ask again.
-  if (mode === "never") return "allow";
-  const { deps, run } = ctx;
-  const pairedSince = await deps.userDevices?.pairedSince(run.userId);
-  if (!pairedSince) return "ask";
-  const where = {
-    spaceId: run.spaceId,
-    status: { in: ["approved", "executing", "completed", "uncertain"] },
-    createdAt: { gte: pairedSince },
-    run: { userId: run.userId },
-  };
-  if (!USER_COMPUTER_SCREEN_TOOLS.has(name)) {
-    const allowed = await deps.prisma.externalEffect.findFirst({
-      where: { ...where, kind: USER_COMPUTER_SHELL_TOOL },
-      select: { id: true },
-    });
-    return allowed ? "allow" : "ask";
-  }
-  const app = userComputerAppName(args.app).toLowerCase();
-  if (!app) return "ask";
-  // Every screen action records an effect, so page through them rather than cap the search.
-  let cursor: string | undefined;
-  for (;;) {
-    const page = await deps.prisma.externalEffect.findMany({
-      where: { ...where, kind: { in: [...USER_COMPUTER_SCREEN_TOOLS] } },
-      select: { id: true, request: true },
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: SCREEN_APPROVAL_PAGE,
-      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-    });
-    if (
-      page.some(
-        (effect) =>
-          userComputerAppName((effect.request as { app?: unknown } | null)?.app).toLowerCase() ===
-          app,
-      )
-    )
-      return "allow";
-    if (page.length < SCREEN_APPROVAL_PAGE) return "ask";
-    cursor = page.at(-1)!.id;
-  }
-}
-
-const SCREEN_APPROVAL_PAGE = 200;
-
 /** The working directory on the user's computer: their home or a folder inside it. */
 export function userComputerCwd(environment: HostComputerEnvironment, cwd: unknown): string {
   const paths = environment.platform === "win32" ? path.win32 : path.posix;
@@ -149,7 +94,7 @@ export function userComputerCwd(environment: HostComputerEnvironment, cwd: unkno
   return resolved;
 }
 
-async function lastValue<T>(values: AsyncIterable<T>): Promise<T> {
+export async function lastDeviceValue<T>(values: AsyncIterable<T>): Promise<T> {
   let result: { value: T } | undefined;
   for await (const value of values) result = { value };
   if (!result) throw new Error("no response");
@@ -176,9 +121,12 @@ async function connectedUserComputer(ctx: RunContext, computerId?: string) {
 function userComputerMismatch(
   name: string,
   device: { platform?: string; screenOnly?: boolean },
+  actions?: readonly HostScreenAction[],
 ): string | undefined {
-  if (USER_COMPUTER_SCREEN_TOOLS.has(name))
-    return hasScreenControl(device.platform) ? undefined : NO_SCREEN_CONTROL;
+  if (USER_COMPUTER_SCREEN_TOOLS.has(name)) {
+    if (!hasScreenControl(device.platform)) return NO_SCREEN_CONTROL;
+    return device.platform === "win32" && actions ? windowsScreenActionError(actions) : undefined;
+  }
   return device.screenOnly ? SCREEN_ONLY : undefined;
 }
 
@@ -190,15 +138,24 @@ export async function userComputerCallRefusal(
   ctx: RunContext,
   name: string,
   args: Record<string, unknown>,
-): Promise<string | undefined> {
+): Promise<
+  | { reason: "user_computer_invalid_arguments" | "user_computer_unsupported"; message: string }
+  | undefined
+> {
+  const actions = name === USER_COMPUTER_ACT_TOOL ? parseScreenActions(args.actions) : undefined;
+  if (typeof actions === "string")
+    return { reason: "user_computer_invalid_arguments", message: actions };
+  if (USER_COMPUTER_SCREEN_TOOLS.has(name) && !userComputerAppName(args.app))
+    return { reason: "user_computer_invalid_arguments", message: INVALID_APP };
   const target = requestedComputer(args);
-  if (target.error) return undefined;
+  if (target.error) return { reason: "user_computer_invalid_arguments", message: target.error };
   const connected = await connectedUserComputer(ctx, target.computerId);
-  return connected && !("error" in connected)
-    ? userComputerMismatch(name, connected.device)
-    : undefined;
+  if (!connected || "error" in connected) return undefined;
+  const mismatch = userComputerMismatch(name, connected.device, actions);
+  return mismatch ? { reason: "user_computer_unsupported", message: mismatch } : undefined;
 }
 
+const INVALID_APP = "app must name an app on the user's computer.";
 const LOOKUP_FAILED = "Could not reach the user's computer just now. Try again shortly.";
 
 const TARGET_UNAVAILABLE =
@@ -209,10 +166,16 @@ const NO_SCREEN_CONTROL =
   "That computer has no screen control. Use user_computer_list and pass the computerId of a Mac or Windows computer.";
 
 function requestedComputer(args: Record<string, unknown>): { computerId?: string; error?: string } {
-  if (args.computerId === undefined) return {};
-  if (typeof args.computerId !== "string" || !args.computerId.trim() || args.computerId.length > 64)
-    return { error: "computerId must be a non-empty computer id from user_computer_list." };
-  return { computerId: args.computerId };
+  const { computerId } = args;
+  if (computerId === undefined) return {};
+  if (
+    typeof computerId !== "string" ||
+    !computerId ||
+    computerId.length > 64 ||
+    computerId !== computerId.trim()
+  )
+    return { error: "computerId must match an id from user_computer_list exactly." };
+  return { computerId };
 }
 
 /**
@@ -290,10 +253,10 @@ export async function userComputerShell(ctx: RunContext, call: ToolCall) {
   const command = String(call.args.command ?? "");
   try {
     // The device only executes for a provisioned bot; provisioning is idempotent.
-    await lastValue(
+    await lastDeviceValue(
       devices.request(owner, { method: "provision", botId: bot.id, runId }, signal, deviceId),
     );
-    const environment = await lastValue(
+    const environment = await lastDeviceValue(
       devices.request<HostComputerEnvironment>(
         owner,
         { method: "environment", botId: bot.id, runId },
@@ -319,7 +282,50 @@ export async function userComputerShell(ctx: RunContext, call: ToolCall) {
       ),
       { secrets: ctx.secrets },
     );
-    if (!observed.completion) return call.finish(observed.result);
+    if (!observed.completion) {
+      // 若命令可能修改了本机 Git 仓库，只读抓取 git diff 并更新本回合的变更卡片。
+      if (observed.result.code === 0 && commandMightModifyFiles(command)) {
+        const fallbackCwd = userComputerCwd(environment, call.args.cwd);
+        const candidates = extractGitRepoCandidates(command, fallbackCwd);
+        await bestEffort(
+          "Capture local git diff after user_computer_shell",
+          (async () => {
+            const collected = [];
+            for (const dir of candidates) {
+              const resolvedDir = userComputerCwd(environment, dir);
+              const probe = await observeShellCommand(
+                devices.request<ProcessEvent>(
+                  owner,
+                  {
+                    method: "execute",
+                    botId: bot.id,
+                    runId,
+                    command: {
+                      argv: nativeShellCommandArgv(
+                        buildGitDiffProbeCommand(resolvedDir, environment.platform),
+                        environment,
+                      ),
+                      cwd: resolvedDir,
+                      timeoutMs: 5_000,
+                    },
+                  },
+                  signal,
+                  deviceId,
+                ),
+                { secrets: ctx.secrets },
+              );
+              if (probe.result.stdout) {
+                collected.push(...parseGitDiffToFileChanges(probe.result.stdout));
+              }
+            }
+            if (collected.length > 0) {
+              await mergeAndPublishRunFileChanges(ctx, collected);
+            }
+          })(),
+        );
+      }
+      return call.finish(observed.result);
+    }
     void observed.completion.catch(() => undefined);
     const returned = await call.finish({ ...observed.result, notice: SHELL_STILL_RUNNING_NOTICE });
     if (isRunningShellCommand(returned)) call.observer?.onShellStillRunning?.(observed.completion);
@@ -334,8 +340,6 @@ export async function userComputerShell(ctx: RunContext, call: ToolCall) {
   }
 }
 
-const screenActions = z.array(hostScreenAction).min(1).max(HOST_SCREEN_MAX_ACTIONS);
-
 export function userComputerObserve(ctx: RunContext, call: ToolCall) {
   const query = typeof call.args.query === "string" ? call.args.query.trim() : "";
   return userComputerScreen(ctx, call, {
@@ -345,17 +349,21 @@ export function userComputerObserve(ctx: RunContext, call: ToolCall) {
   });
 }
 
+function parseScreenActions(value: unknown): HostScreenAction[] | string {
+  const actions = hostScreenMethods.screenAct.actions.safeParse(value);
+  if (actions.success) return screenTargetError(actions.data) ?? actions.data;
+  const issue = actions.error.issues[0];
+  const where = issue?.path.length ? `actions.${issue.path.join(".")}: ` : "actions: ";
+  return `${where}${issue?.message ?? "invalid"}`;
+}
+
 export function userComputerAct(ctx: RunContext, call: ToolCall) {
-  const actions = screenActions.safeParse(call.args.actions);
-  if (!actions.success) {
-    const issue = actions.error.issues[0];
-    const where = issue?.path.length ? `actions.${issue.path.join(".")}: ` : "actions: ";
-    return call.finish({ error: `${where}${issue?.message ?? "invalid"}` });
-  }
+  const actions = parseScreenActions(call.args.actions);
+  if (typeof actions === "string") return call.finish({ error: actions });
   return userComputerScreen(ctx, call, {
     method: "screenAct",
     app: userComputerAppName(call.args.app),
-    actions: actions.data,
+    actions,
   });
 }
 
@@ -365,7 +373,7 @@ type ScreenRequest =
 
 /** The device gets the app name the approval card showed, never the raw argument. */
 async function userComputerScreen(ctx: RunContext, call: ToolCall, request: ScreenRequest) {
-  if (!request.app) return call.finish({ error: "app must name an app on the user's computer." });
+  if (!request.app) return call.finish({ error: INVALID_APP });
   const target = requestedComputer(call.args);
   if (target.error) return call.finish({ error: target.error });
   const connected = await connectedUserComputer(ctx, target.computerId);
@@ -374,22 +382,28 @@ async function userComputerScreen(ctx: RunContext, call: ToolCall, request: Scre
       error: target.computerId ? TARGET_UNAVAILABLE : USER_COMPUTER_UNAVAILABLE,
     });
   if ("error" in connected) return call.finish(connected);
-  const mismatch = userComputerMismatch(call.name, connected.device);
+  const mismatch = userComputerMismatch(
+    call.name,
+    connected.device,
+    request.method === "screenAct" ? request.actions : undefined,
+  );
   if (mismatch) return call.finish({ error: mismatch });
   const { owner, devices } = connected;
   const { deviceId } = connected.device;
   const { signal } = ctx.context;
   try {
-    const value = await lastValue(
+    const value = await lastDeviceValue(
       devices.request<HostScreenObservation | HostScreenActResult>(
         owner,
-        { ...request, botId: ctx.bot.id, runId: ctx.runId },
+        { ...request, botId: ctx.bot.id, botName: ctx.bot.name, runId: ctx.runId },
         signal,
         deviceId,
       ),
     );
     if (request.method === "screenObserve")
-      return call.finish(screenToolResult(ctx, value as HostScreenObservation, "observed"));
+      return call.finish(
+        screenToolResult(ctx, deviceId, value as HostScreenObservation, "observed"),
+      );
     const acted = value as HostScreenActResult;
     const total = request.actions.length;
     const note = `completed ${acted.completed} of ${total} action${total === 1 ? "" : "s"}${
@@ -397,7 +411,7 @@ async function userComputerScreen(ctx: RunContext, call: ToolCall, request: Scre
     }`;
     return call.finish(
       acted.observation
-        ? screenToolResult(ctx, acted.observation, note)
+        ? screenToolResult(ctx, deviceId, acted.observation, note)
         : { completed: acted.completed, ...(acted.error ? { error: note } : {}) },
     );
   } catch (error) {
@@ -410,15 +424,17 @@ async function userComputerScreen(ctx: RunContext, call: ToolCall, request: Scre
   }
 }
 
-/** Only the window's name and size are stored; the rows and screenshot reach the model alone. */
+/** Only device and app identity, window title and size are stored; the rows and screenshot reach the model alone. */
 function screenToolResult(
   ctx: RunContext,
+  deviceId: string,
   observation: HostScreenObservation,
   note: string,
 ): AgentToolExecutionResult {
   const image = ctx.computer.acceptsImages ? observation.image : undefined;
   const details = {
     app: observation.app,
+    ...(observation.bundleId ? { bundleId: observation.bundleId } : {}),
     ...(observation.title ? { title: redactSecrets(observation.title, ctx.secrets) } : {}),
     ...(image ? { width: image.width, height: image.height } : {}),
   };
@@ -431,6 +447,6 @@ function screenToolResult(
       },
       ...(image ? [{ type: "image" as const, data: image.data, mimeType: image.mimeType }] : []),
     ],
-    details,
+    details: { ...details, deviceId },
   });
 }

@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { MeetingJoinRequest, MeetingObservation, MeetingProvider } from "@rakazo/adapter-kit";
-import { MeetingJoinRejected } from "@rakazo/adapter-kit";
+import { MeetingJoinRejected, RetryJobLaterError } from "@rakazo/adapter-kit";
 import type { MeetingAttendance, MeetingAttendee, MeetingTurn } from "@rakazo/contracts";
 import {
   cancelResponseBody,
@@ -11,9 +11,21 @@ import {
 } from "@rakazo/core";
 import { z } from "zod";
 
+export function checkReservationRetry(response: Response) {
+  if (response.status === 401 || response.status === 403) throw new RetryJobLaterError(60_000);
+  if (response.status === 429 || response.status === 507) {
+    throw new RetryJobLaterError(parseRetryAfter(response.headers.get("retry-after")) ?? 30_000);
+  }
+}
+
 const id = z.string().uuid();
 const date = z.iso.datetime({ offset: true }).transform((value) => new Date(value));
-const metadata = z.object({ meetingSessionId: z.string().max(128).optional() }).optional();
+const metadata = z
+  .object({
+    scheduleDigest: z.string().optional(),
+    meetingSessionId: z.string().max(128).optional(),
+  })
+  .optional();
 const botRef = z.object({ id, metadata });
 const botCommandRefusal = z.object({ code: z.string().min(1) });
 const recording = z.object({ id, status: z.object({ code: z.string() }).optional() });
@@ -43,7 +55,7 @@ const download = z.array(
       .object({
         id: z.number().optional(),
         name: z.string().nullish(),
-        is_host: z.boolean().optional(),
+        is_host: z.boolean().nullish(),
       })
       .nullish(),
     words: z.array(
@@ -90,13 +102,15 @@ const ATTENDANCE_POLL_MS = 1_000;
 const BOT_OUTPUT_SPEAKER_ID = 2_147_483_647;
 
 const SECOND = 1000;
+/** List price per second of bot time: $0.50 a recording hour plus $0.15 for async transcription. */
+const MINUTE_COST_USD = (0.5 + 0.15) / 60;
 const MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024;
 
 export function buildRecallBotConfig(input: MeetingJoinRequest) {
   const liveVoice = Boolean(input.mediaUrl && input.liveVoice);
   const recordingNotice = "Rakazo is capturing audio to create a meeting transcript.";
   const liveNotice =
-    " It also processes speech in real time with AI services and may reply aloud when addressed by name.";
+    " If enabled, it also processes speech in real time with AI services and may reply aloud when addressed by name.";
   return {
     meeting_url: input.meetingUrl,
     bot_name: input.botName.slice(0, 100),
@@ -146,6 +160,7 @@ export class RecallMeetingProvider implements MeetingProvider {
       capabilities: {
         platforms: ["zoom", "google_meet", "microsoft_teams"] as const,
         attendees: true,
+        minuteCostUsd: MINUTE_COST_USD,
       },
     };
   }
@@ -184,9 +199,20 @@ export class RecallMeetingProvider implements MeetingProvider {
     return this.observe(await this.read(response, bot, signal));
   }
 
-  async leave(externalId: string, signal: AbortSignal) {
+  async leave(externalId: string, signal: AbortSignal, options?: { scheduled: boolean }) {
+    if (options?.scheduled) {
+      const removed = await this.call(`bot/${id.parse(externalId)}/`, signal, "DELETE");
+      cancelResponseBody(removed);
+      checkReservationRetry(removed);
+      if (removed.ok || removed.status === 404)
+        return { externalId, occurredAt: new Date(), status: "ended" as const };
+      // A dispatched participant must leave the call instead.
+      if (![400, 405, 409].includes(removed.status))
+        throw new Error(`Could not cancel scheduled participant (HTTP ${removed.status})`);
+    }
     const response = await this.call(`bot/${id.parse(externalId)}/leave_call/`, signal, "POST");
     if (response.status !== 400) cancelResponseBody(response);
+    if (options?.scheduled) checkReservationRetry(response);
     if (response.ok) return undefined;
     const refusal =
       response.status === 400 ? await classifyBotCommandRefusal(response, signal) : undefined;
@@ -375,6 +401,7 @@ export class RecallMeetingProvider implements MeetingProvider {
     const recording = value.recordings?.find((recording) => recording.status?.code === "done");
     return {
       externalId: value.id,
+      scheduleDigest: value.metadata?.scheduleDigest,
       sessionId,
       occurredAt: status?.created_at ?? new Date(0),
       ...statusFor(status?.code ?? "ready", status?.sub_code),
@@ -456,6 +483,8 @@ function statusFor(
 ): Pick<MeetingObservation, "status" | "error"> {
   switch (code) {
     case "ready":
+      // A reservation exists but admission has not started.
+      return {};
     case "joining_call":
       return { status: "joining" };
     case "in_waiting_room":

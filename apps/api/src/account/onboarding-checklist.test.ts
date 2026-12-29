@@ -14,7 +14,12 @@ function makePrisma(options: {
   createdAt: Date;
   billingStatus?: string;
   firstMessage?: boolean;
+  firstUserRun?: boolean;
   connectedApp?: boolean;
+  connectedCapability?: boolean;
+  connectedMcpServer?: boolean;
+  connectedMessagingIdentity?: boolean;
+  connectedMessagingInstallation?: boolean;
   routine?: boolean;
   extraBot?: boolean;
   existingSources?: string[];
@@ -25,7 +30,7 @@ function makePrisma(options: {
 
   const tx = {
     $queryRaw: vi.fn(async () => []),
-    modelCreditEntry: {
+    billingEntry: {
       findUnique: vi.fn(async ({ where }: { where: { source: string } }) =>
         existing.has(where.source) ? { id: where.source } : null,
       ),
@@ -71,10 +76,25 @@ function makePrisma(options: {
       })),
     },
     message: { findFirst: vi.fn(async () => (options.firstMessage ? { id: "m1" } : null)) },
+    run: { findFirst: vi.fn(async () => (options.firstUserRun ? { id: "run-1" } : null)) },
     connection: { findFirst: vi.fn(async () => (options.connectedApp ? { id: "c1" } : null)) },
+    capabilityInstall: {
+      findFirst: vi.fn(async () => (options.connectedCapability ? { id: "cap1" } : null)),
+    },
+    mcpServer: {
+      findFirst: vi.fn(async () => (options.connectedMcpServer ? { id: "mcp1" } : null)),
+    },
+    messagingIdentity: {
+      findFirst: vi.fn(async () => (options.connectedMessagingIdentity ? { id: "mi1" } : null)),
+    },
+    messagingInstallation: {
+      findFirst: vi.fn(async () =>
+        options.connectedMessagingInstallation ? { id: "inst1" } : null,
+      ),
+    },
     routine: { findFirst: vi.fn(async () => (options.routine ? { id: "r1" } : null)) },
     bot: { count: vi.fn(async () => (options.extraBot ? 2 : 1)) },
-    modelCreditEntry: {
+    billingEntry: {
       findMany: vi.fn(async () => [...existing].map((source) => ({ source }))),
     },
     modelCreditAccount: { upsert: vi.fn(async () => ({})) },
@@ -85,9 +105,27 @@ function makePrisma(options: {
 }
 
 describe("getOnboardingChecklist", () => {
+  it("returns ineligible for accounts created before the checklist launched", async () => {
+    const now = new Date("2026-12-11T12:00:00Z");
+    const { prisma, createdEntries } = makePrisma({
+      createdAt: new Date("2026-12-08T00:00:00Z"),
+      billingStatus: "active",
+      firstMessage: true,
+    });
+    const result = await getOnboardingChecklist({ prisma, billingEnabled: true }, actor, now);
+    expect(result).toEqual({
+      eligible: false,
+      creditsEnabled: false,
+      totalRewardCents: 0,
+      earnedRewardCents: 0,
+      steps: [],
+    });
+    expect(createdEntries).toEqual([]);
+  });
+
   it("returns ineligible for accounts older than 30 days", async () => {
-    const now = new Date("2026-12-09T12:00:00Z");
-    const { prisma } = makePrisma({ createdAt: new Date("2026-10-01T00:00:00Z") });
+    const now = new Date("2027-02-01T12:00:00Z");
+    const { prisma } = makePrisma({ createdAt: new Date("2026-12-10T00:00:00Z") });
     const result = await getOnboardingChecklist({ prisma, billingEnabled: true }, actor, now);
     expect(result).toEqual({
       eligible: false,
@@ -98,11 +136,11 @@ describe("getOnboardingChecklist", () => {
     });
   });
 
-  it("grants one-time Cloud rewards for completed milestones totaling $10", async () => {
-    const now = new Date("2026-12-09T12:00:00Z");
+  it("grants one-time Cloud rewards for completed milestones totaling $8", async () => {
+    const now = new Date("2026-12-11T12:00:00Z");
     const capture = vi.fn();
     const { prisma, createdEntries } = makePrisma({
-      createdAt: new Date("2026-12-08T00:00:00Z"),
+      createdAt: new Date("2026-12-10T00:00:00Z"),
       billingStatus: "active",
       firstMessage: true,
       connectedApp: true,
@@ -146,9 +184,9 @@ describe("getOnboardingChecklist", () => {
   });
 
   it("omits dollar rewards when billing is disabled", async () => {
-    const now = new Date("2026-12-09T12:00:00Z");
+    const now = new Date("2026-12-11T12:00:00Z");
     const { prisma, createdEntries } = makePrisma({
-      createdAt: new Date("2026-12-08T00:00:00Z"),
+      createdAt: new Date("2026-12-10T00:00:00Z"),
       firstMessage: true,
     });
     const result = await getOnboardingChecklist({ prisma, billingEnabled: false }, actor, now);
@@ -157,5 +195,30 @@ describe("getOnboardingChecklist", () => {
     expect(result.totalRewardCents).toBe(0);
     expect(result.earnedRewardCents).toBe(0);
     expect(createdEntries).toEqual([]);
+  });
+
+  it("counts MCP preset installs, MCP servers, and messaging links as a connected app", async () => {
+    const now = new Date("2026-12-11T12:00:00Z");
+    const createdAt = new Date("2026-12-10T00:00:00Z");
+    for (const flag of [
+      { connectedCapability: true },
+      { connectedMcpServer: true },
+      { connectedMessagingIdentity: true },
+      { connectedMessagingInstallation: true },
+    ]) {
+      const { prisma } = makePrisma({ createdAt, ...flag });
+      const result = await getOnboardingChecklist({ prisma, billingEnabled: false }, actor, now);
+      expect(result.steps.find((step) => step.id === "connect_app")?.completed).toBe(true);
+    }
+  });
+
+  it("counts answering an opener ask card as writing a first message", async () => {
+    const now = new Date("2026-12-11T12:00:00Z");
+    const { prisma } = makePrisma({
+      createdAt: new Date("2026-12-10T00:00:00Z"),
+      firstUserRun: true,
+    });
+    const result = await getOnboardingChecklist({ prisma, billingEnabled: false }, actor, now);
+    expect(result.steps.find((step) => step.id === "first_message")?.completed).toBe(true);
   });
 });

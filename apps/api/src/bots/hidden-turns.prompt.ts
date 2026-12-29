@@ -45,7 +45,7 @@ export function botIntroPrompt(input: {
       .join(" "),
     // The greeting goes in the question itself, so the card stands on its own.
     canAsk
-      ? `Call ask_user right away, with no text before it. Its question greets them${byName} in a few words and asks what they want you for (or, if your profile already makes that clear, what to tackle first), with ${options}. They can also type their own answer.`
+      ? `Call ask_user right away, with no text before it. Its question greets them${byName} in a few words and asks what they want you for (or, if your profile already makes that clear, what to tackle first), with ${options}. Never add an "Other" or "Something else" option — the UI provides one.`
       : `Greet them${byName} in a few words and ask in one sentence what they want you for (or, if your profile already makes that clear, what to tackle first), suggesting ${options}.`,
     hasReason
       ? "Build directly on what they said they signed up for instead of asking from scratch."
@@ -59,14 +59,11 @@ export function botIntroPrompt(input: {
     .join("\n");
 }
 
-/** The card is closed by a marker; the run that follows finishes whatever the call left open. */
-export const HANG_UP_PROMPT =
-  "The voice call just ended because the user hung up. First call end_call with a short title for the call (leave farewell empty). Then, if anything the user asked for during the call is still unfinished, complete it now as a normal chat reply with full formatting. If nothing is pending, reply with one short sentence.";
-
 export function mcpConnectedPrompt(name: string): string {
   return `The user just connected the MCP server ${JSON.stringify(name)} from its approval card, so its tools are available now. Carry on with what they asked for. If nothing is left to do, confirm in one short sentence.`;
 }
 
-export function appConnectedPrompt(name: string): string {
-  return `The user just connected ${JSON.stringify(name)} from the chat card. Continue any unfinished work that was waiting for this app. If none remains, briefly confirm the connection.`;
+export function appConnectedPrompt(name: string, toolPrefix?: string): string {
+  const source = toolPrefix ? ` Use tools prefixed with ${JSON.stringify(toolPrefix)}.` : "";
+  return `The user just connected ${JSON.stringify(name)} from the chat card.${source} Continue any unfinished work that was waiting for this app. If none remains, briefly confirm the connection.`;
 }

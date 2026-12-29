@@ -6,7 +6,7 @@ import { readCatalog, resolveScope, selectRows } from "./transfer-selection.js";
 
 const SAMPLE = 20;
 
-export type VerifyReport = {
+type VerifyReport = {
   rows: Record<string, number>;
   opened: Record<string, number>;
   failures: string[];
@@ -68,6 +68,23 @@ export async function verifyTransfer(input: {
       ).length,
   );
   await check(
+    "team chat",
+    async () =>
+      (
+        await prisma.externalMessage.findMany({
+          where: { externalConversation: inSpaces },
+          take: SAMPLE,
+          select: {
+            externalConversation: { select: { id: true } },
+            content: true,
+            batchContext: true,
+            engagementReason: true,
+            voiceTranscripts: true,
+          },
+        })
+      ).length,
+  );
+  await check(
     "events",
     async () =>
       (await prisma.event.findMany({ where: inSpaces, take: SAMPLE, select: { payload: true } }))
@@ -107,9 +124,9 @@ export async function verifyTransfer(input: {
       ).length,
   );
   await check(
-    "tasks",
+    "runs",
     async () =>
-      (await prisma.task.findMany({ where: inSpaces, take: SAMPLE, select: { prompt: true } }))
+      (await prisma.run.findMany({ where: inSpaces, take: SAMPLE, select: { prompt: true } }))
         .length,
   );
   await check(

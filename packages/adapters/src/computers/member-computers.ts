@@ -7,6 +7,8 @@ import type {
 import { memberComputerCleanupJob, memberComputerCleanupJobKey } from "@rakazo/adapter-kit";
 import type { Computer, PrismaClient, RetiredMemberComputer } from "@rakazo/db";
 import {
+  businessChatOfRun,
+  businessComputerSharedWithOthers,
   ComputerLimitError,
   ensureComputerRecord,
   isPrivateBot,
@@ -19,7 +21,6 @@ import {
 } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import { removeAgentHome } from "../storage/home.js";
-import { isSandboxGoneError } from "./sandbox/sandbox-errors.js";
 import { sandboxKindCapabilities } from "./sandbox/sandbox-kind-capabilities.js";
 import { toComputerRef } from "./screens/computer-support.js";
 
@@ -102,12 +103,9 @@ export async function deleteRetiredMemberComputer(
     where: { id: computerId, scope: "member", scopeKey: retiredComputerScopeKey(computerId) },
   });
   if (!computer) return;
+  if (computer.providerRef)
+    await deps.sandbox.destroy(toComputerRef(computer), context, { requireRemoval: true });
   await recordComputerRunEnd(deps.prisma, computer, "deleted");
-  if (computer.providerRef) {
-    await deps.sandbox.destroy(toComputerRef(computer), context).catch((error: unknown) => {
-      if (!isSandboxGoneError(error)) throw error;
-    });
-  }
   await removeAgentHome(deps.home, computer.homeKey, deps.dataDir);
   await deps.prisma.computer.deleteMany({ where: { id: computer.id } });
 }
@@ -165,11 +163,14 @@ export async function privateChatComputer(
  */
 export async function runComputerTarget(
   prisma: PrismaClient,
-  run: { botId: string; threadId: string; sourceMessageId: string | null },
+  run: { id?: string; botId: string; threadId: string; sourceMessageId: string | null },
 ): Promise<{ computerId: string | null; computerSwitching: boolean; scope: string | null }> {
   const bot = await prisma.bot.findUniqueOrThrow({
     where: { id: run.botId },
     select: {
+      id: true,
+      spaceId: true,
+      access: true,
       computerId: true,
       computerSwitching: true,
       conversationMode: true,
@@ -181,7 +182,16 @@ export async function runComputerTarget(
     computerSwitching: bot.computerSwitching,
     scope: bot.computer?.scope ?? null,
   };
-  if (!isPrivateBot(bot)) return botTarget;
+  if (!isPrivateBot(bot)) {
+    const businessChat = run.id ? await businessChatOfRun(prisma, run.id) : null;
+    if (
+      businessChat &&
+      (await businessComputerSharedWithOthers(prisma, bot, businessChat.memberUserId))
+    ) {
+      return { computerId: null, computerSwitching: bot.computerSwitching, scope: null };
+    }
+    return botTarget;
+  }
   const thread = await prisma.thread.findUniqueOrThrow({
     where: { id: run.threadId },
     select: { memberUserId: true, helperBotId: true },

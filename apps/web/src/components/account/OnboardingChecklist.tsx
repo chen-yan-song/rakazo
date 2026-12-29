@@ -1,10 +1,19 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { OnboardingChecklistStepId } from "@rakazo/contracts";
+import type {
+  AnalyticsOnboardingChecklistAction,
+  OnboardingChecklistStepId,
+} from "@rakazo/contracts";
+import { summarizeOnboardingChecklist } from "@rakazo/contracts";
+import { bestEffort } from "@rakazo/logging/best-effort";
 import { Button, cn } from "@rakazo/ui-web";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, ChevronUp, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { analyticsSurface } from "../../lib/platform/desktop";
 import { useQueryUserId, useSpaceQueries } from "../../lib/query/query";
+import { rpc } from "../../lib/query/rpc";
+import { isOnboardingChecklistIncomplete } from "../../lib/query/space-changes";
+import { useBilling } from "../billing/SubscriptionGate";
 
 const DISMISSED_PREFIX = "rakazo:onboarding-checklist-dismissed:";
 const COLLAPSED_PREFIX = "rakazo:onboarding-checklist-collapsed:";
@@ -26,6 +35,20 @@ function writeFlag(key: string, value: boolean) {
   }
 }
 
+function trackChecklist(
+  action: AnalyticsOnboardingChecklistAction,
+  step?: OnboardingChecklistStepId,
+) {
+  const capture = rpc.analytics?.onboardingChecklist;
+  if (!capture) return;
+  void bestEffort(
+    "track onboarding checklist",
+    Promise.resolve().then(() =>
+      capture({ action, ...(step ? { step } : {}), surface: analyticsSurface() }),
+    ),
+  );
+}
+
 function focusComposer() {
   const composer = document.querySelector<HTMLTextAreaElement>(
     '[data-testid="composer-bar"] textarea',
@@ -38,15 +61,21 @@ export function OnboardingChecklist({
   onOpenIntegrations,
   onOpenRoutines,
   onCreateBot,
+  onVisibleChange,
+  shown = true,
 }: {
   onWriteMessage: () => void;
   onOpenIntegrations: () => void;
   onOpenRoutines: () => void;
   onCreateBot: () => void;
+  onVisibleChange?: (visible: boolean) => void;
+  shown?: boolean;
 }) {
   const { t } = useLingui();
   const userId = useQueryUserId();
   const queries = useSpaceQueries();
+  const queryClient = useQueryClient();
+  const { refresh: refreshBilling } = useBilling();
   const dismissedKey = userId ? `${DISMISSED_PREFIX}${userId}` : null;
   const collapsedKey = userId ? `${COLLAPSED_PREFIX}${userId}` : null;
   const [dismissed, setDismissed] = useState(() => (dismissedKey ? readFlag(dismissedKey) : false));
@@ -56,27 +85,51 @@ export function OnboardingChecklist({
     ...queries.onboarding.checklist.queryOptions(),
     enabled: !dismissed,
     staleTime: 30_000,
-    refetchOnWindowFocus: true,
-    refetchOnReconnect: true,
+    refetchOnWindowFocus: (query) =>
+      isOnboardingChecklistIncomplete(query.state.data) ? "always" : false,
+    refetchOnReconnect: (query) =>
+      isOnboardingChecklistIncomplete(query.state.data) ? "always" : false,
   });
 
   const data = checklist.data;
-  if (dismissed || !data?.eligible || !data.steps.length) return null;
+  const visible = Boolean(!dismissed && data?.eligible && data.steps.length);
+  const loadingOrVisible = !dismissed && (checklist.isPending || visible);
+  const viewedUserRef = useRef<string | null>(null);
+  const lastEarnedRef = useRef(0);
+  useEffect(() => {
+    onVisibleChange?.(loadingOrVisible);
+  }, [onVisibleChange, loadingOrVisible]);
+  useEffect(() => {
+    const earned = data?.earnedRewardCents ?? 0;
+    if (earned <= lastEarnedRef.current) return;
+    lastEarnedRef.current = earned;
+    // Newly granted milestone credits land during the checklist read; refresh billing so
+    // the account menu and Billing panel reflect the new balance immediately.
+    refreshBilling?.();
+    void queryClient.invalidateQueries({ queryKey: queries.billing.status.queryKey() });
+  }, [data?.earnedRewardCents, queryClient, queries.billing.status, refreshBilling]);
+  useEffect(() => {
+    if (!visible || !shown || !userId || viewedUserRef.current === userId) return;
+    viewedUserRef.current = userId;
+    trackChecklist("viewed");
+  }, [visible, shown, userId]);
+  if (!visible || !data) return null;
 
-  const completedCount = data.steps.filter((step) => step.completed).length;
-  const totalCount = data.steps.length;
-  const allDone = completedCount === totalCount;
-  const progressPercent = Math.round((completedCount / totalCount) * 100);
+  const { completedCount, totalCount, allDone, progressPercent } = summarizeOnboardingChecklist(
+    data.steps,
+  );
 
   function dismiss() {
     if (dismissedKey) writeFlag(dismissedKey, true);
     setDismissed(true);
+    trackChecklist("dismissed");
   }
 
   function toggleCollapsed() {
     const next = !collapsed;
     if (collapsedKey) writeFlag(collapsedKey, next);
     setCollapsed(next);
+    trackChecklist(next ? "collapsed" : "expanded");
   }
 
   const labels: Record<OnboardingChecklistStepId, string> = {
@@ -87,6 +140,7 @@ export function OnboardingChecklist({
   };
 
   function handleStepClick(stepId: OnboardingChecklistStepId) {
+    trackChecklist("step_clicked", stepId);
     if (stepId === "first_message") {
       onWriteMessage();
       requestAnimationFrame(focusComposer);

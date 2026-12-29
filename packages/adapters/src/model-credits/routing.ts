@@ -15,6 +15,7 @@ import {
   normalizeOpenAiCompatibleBaseUrl,
   OPENAI_COMPATIBLE_PROVIDER_ID,
 } from "../models/endpoints/openai-compatible-url.js";
+import { readModelCredential } from "../models/model-credential-read.js";
 import { modelProviderDefinition } from "../models/model-provider-registry.js";
 import { parseModelSecret, secretValuesToRedact } from "../models/model-secret.js";
 import { connectionModelSettings } from "../models/model-settings.js";
@@ -115,7 +116,7 @@ async function loadCreditConnection(
         if (!stored) throw new ModelCreditConnectionUnavailableError();
         let plaintext: string;
         try {
-          plaintext = await secrets.load(stored.ciphertext, stored.id);
+          plaintext = await readModelCredential(secrets, stored.ciphertext, stored.id, "credits");
         } catch (error) {
           getLogger().warn("approved model credit connection secret is unavailable", {
             offeringId: offering.id,
@@ -240,7 +241,8 @@ export async function approvedModelCreditCatalogEntry(
       Boolean(settings.images),
       settings.maxTokens,
       settings.contextWindow,
-      secret.apiProtocol,
+      settings.apiProtocol,
+      secret.listedModels?.[modelId]?.thinkingLevels,
     );
     return {
       ...base,
@@ -290,7 +292,8 @@ export async function approvedModelCreditMaterial(
     ...(secret.kind === "openai_compatible"
       ? {
           baseUrl: secret.baseUrl,
-          apiProtocol: secret.apiProtocol,
+          apiProtocol: settings.apiProtocol,
+          thinkingLevels: secret.listedModels?.[modelId]?.thinkingLevels,
           headers: secret.headers,
         }
       : {
@@ -320,6 +323,10 @@ export async function approvedModelCreditSeesImages(
   modelId: string,
   reads?: CatalogReads,
 ): Promise<boolean> {
-  const material = await approvedModelCreditMaterial(prisma, secrets, provider, modelId, reads);
-  return Boolean(material) && modelAcceptsImageInput(provider, modelId, material?.acceptsImages);
+  if (!modelCreditOfferings()) return false;
+  const offering = approvedModelCreditOffering(provider, modelId);
+  if (!offering) return false;
+  const { connection, secret } = await loadCreditConnection(prisma, secrets, offering, reads);
+  const settings = connectionModelSettings(secret, provider, modelId, connection);
+  return modelAcceptsImageInput(provider, modelId, settings.images);
 }

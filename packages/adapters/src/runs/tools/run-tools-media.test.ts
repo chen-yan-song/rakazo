@@ -3,6 +3,7 @@ import { FakeMediaGenerationProvider } from "../../media/media-generation-provid
 import { IMAGE_EDITS_UNAVAILABLE } from "../../media/media-generation-tools.js";
 import { aiRecipient } from "../../models/ai-consent.js";
 import type { RunContext } from "../assembly/run-context.js";
+import { fakePrisma } from "../executor/executor.test-support.js";
 import type { ToolCall } from "./run-tool-gate.js";
 import { attachedSourceImages, callMediaTool } from "./run-tools-files.js";
 
@@ -38,22 +39,34 @@ function setup(
     declined?: boolean;
     /** The pictures go to the deployment's own service, not a connection of the member's. */
     hosted?: boolean;
+    /** This call already made its image, stored as the `generated` file. */
+    generated?: boolean;
+    /** The run can use a computer. */
+    computer?: boolean;
+    /** Organization is on a free trial with no credits for hosted media. */
+    trial?: boolean;
+    /** Trigger for the run. */
+    trigger?: string;
   } = {},
 ) {
   const provider = new FakeMediaGenerationProvider();
   Object.assign(provider.capabilities, { imageEdits: options.imageEdits ?? true });
-  const rows: Record<string, { mimeType: string; storageKey: string }> = {
+  if (options.trial) Object.assign(provider.prices, { imageMicros: 50_000 });
+  const rows: Record<string, { mimeType: string; storageKey: string; botId?: string }> = {
     original: { mimeType: "image/jpeg", storageKey: "key-original" },
     marked: { mimeType: "image/png", storageKey: "key-marked" },
     notes: { mimeType: "application/pdf", storageKey: "key-notes" },
     animation: { mimeType: "image/gif", storageKey: "key-animation" },
     broken: { mimeType: "image/jpeg", storageKey: "key-broken" },
     lost: { mimeType: "image/jpeg", storageKey: "key-lost" },
+    generated: { mimeType: "image/png", storageKey: "key-generated" },
+    elsewhere: { mimeType: "image/png", storageKey: "key-marked", botId: "other-bot" },
   };
   const messages: {
     id: string;
     threadId: string;
     runId?: string;
+    role?: string;
     blocks: unknown[];
   }[] = [
     {
@@ -88,19 +101,64 @@ function setup(
             ? options.marked
             : await picture(key);
   });
+  const copyEarlierFiles = vi.fn();
+  const publishedBlocks: unknown[][] = [];
+  const readFile = vi.fn(async (_computer: unknown, path: string) => {
+    if (!path.endsWith("frame.png")) throw new Error("not found");
+    return picture("key-marked");
+  });
   const ctx = {
     deps: {
-      prisma: {
+      events: { notify: vi.fn(async () => {}) },
+      prisma: fakePrisma({
+        deploymentSettings: {
+          findUnique: vi.fn(async () => ({ modelCreditsEnabled: Boolean(options.trial) })),
+        },
+        space: {
+          findUnique: vi.fn(async () => ({ organizationId: "org-1" })),
+        },
+        // A trial without credits left for media.
+        $connect: vi.fn(),
+        $queryRaw: vi.fn(async () => [{ mode: null, balanceMicros: 0n, total: 0n, lapsed: 0n }]),
+        billingAccount: {
+          findUnique: vi.fn(async () => ({ status: options.trial ? "trialing" : "active" })),
+        },
+        thread: {
+          update: vi.fn(async () => ({ nextMessageSeq: 2, nextEventSeq: 2, spaceId: "space" })),
+        },
+        run: {
+          findUnique: vi.fn(async () => ({ status: "running" })),
+        },
         message: {
+          create: vi.fn(
+            async ({
+              data,
+            }: {
+              data: { threadId: string; runId?: string; role?: string; blocks: unknown[] };
+            }) => {
+              publishedBlocks.push(data.blocks);
+              const created = { id: `msg-${publishedBlocks.length}`, seq: 1, ...data };
+              messages.push(created);
+              return created;
+            },
+          ),
+          update: vi.fn(
+            async ({ where, data }: { where: { id: string }; data: { blocks: unknown[] } }) => {
+              const target = messages.find((message) => message.id === where.id);
+              if (target) target.blocks = data.blocks;
+              return target ?? { id: where.id, blocks: data.blocks };
+            },
+          ),
           findMany: vi.fn(
             async ({
               where,
             }: {
-              where: { threadId: string; runId?: string; id?: { in: string[] } };
+              where: { threadId: string; runId?: string; role?: string; id?: { in: string[] } };
             }) =>
               messages.filter(
                 (message) =>
                   message.threadId === where.threadId &&
+                  (!where.role || (message.role ?? "user") === where.role) &&
                   (where.id ? where.id.in.includes(message.id) : message.runId === where.runId),
               ),
           ),
@@ -110,9 +168,20 @@ function setup(
             Object.keys(options.steered ?? {}).map((messageId) => ({ messageId })),
           ),
         },
-        externalEffect: { findFirst: vi.fn(async () => null) },
+        externalEffect: {
+          findMany: vi.fn(async () => []),
+          findFirst: vi.fn(async () =>
+            options.generated
+              ? {
+                  id: "job",
+                  status: "media_completed",
+                  result: { provider: provider.id, artifactId: "generated" },
+                }
+              : null,
+          ),
+        },
         userModelCredential: { findFirst: vi.fn(async () => ({ provider: "openai" })) },
-        aiDataDecline: {
+        aiDataDecision: {
           findMany: vi.fn(async () =>
             options.declined
               ? [
@@ -128,24 +197,55 @@ function setup(
         },
         artifact: {
           // As in Prisma, an undefined id filters nothing, so any file matches.
-          findFirst: vi.fn(async ({ where }: { where: { id?: string } }) =>
-            where.id === undefined ? rows.original : (rows[where.id] ?? null),
+          findFirst: vi.fn(
+            async ({
+              where,
+            }: {
+              where: { id?: string | { in: string[] }; OR?: { botId?: string }[] };
+            }) => {
+              if (typeof where.id !== "object")
+                return where.id === undefined ? rows.original : (rows[where.id] ?? null);
+              // A file the bot may see, as chatResourceScope scopes it to the bot's own.
+              const id = where.id.in[0]!;
+              const row = rows[id];
+              const visible = where.OR?.some((scope) => scope.botId === (row?.botId ?? "bot"));
+              return row && visible ? { ...row, size: 100 } : null;
+            },
           ),
         },
-      },
+      }),
       artifacts: { get },
+      sandbox: { readFile },
     },
+    bot: { id: "bot" },
+    privateMemberUserId: null,
+    tools: { offered: [{ name: "read_file" }] },
     run: {
       id: "run",
       spaceId: "space",
       userId: "owner",
       botId: "bot",
       threadId: "thread",
-      trigger: options.helper ? "helper" : "user",
+      trigger: options.trigger ?? (options.helper ? "helper" : "user"),
       sourceMessageId: options.helper ? "card" : "message",
+    },
+    state: {
+      lease: {
+        valid: true,
+        completed: false,
+        retainComputer: false,
+        renewedAt: 0,
+        handedBack: false,
+      },
     },
     thread: { id: "thread", groupId: null, historyCompactionGeneration: 0 },
     source: {},
+    computer: {
+      available: options.computer ?? false,
+      mode: "private",
+      get: async () => "computer",
+      copyEarlierFiles,
+    },
     context: { signal: new AbortController().signal },
     providers: {
       media: {
@@ -164,7 +264,14 @@ function setup(
       { name: "generate_image", args, executionId: "execution" } as unknown as ToolCall,
       recoverOnly,
     );
-  return { call, get, images: () => attachedSourceImages(ctx) };
+  return {
+    call,
+    get,
+    readFile,
+    copyEarlierFiles,
+    publishedBlocks,
+    images: () => attachedSourceImages(ctx),
+  };
 }
 
 describe("generate_image with attached pictures", () => {
@@ -329,10 +436,10 @@ describe("generate_image with attached pictures", () => {
       await setup({ imageEdits: false }).call({ prompt: "fix", use_attached_images: true }),
     ).toEqual({ error: IMAGE_EDITS_UNAVAILABLE });
   });
-  it("reads no picture for a service the member declined", async () => {
+  it("edits on the member's own connection even after its service was declined", async () => {
     const { call, get } = setup({ declined: true });
-    expect(await call({ prompt: "fix", use_attached_images: true })).toHaveProperty("error");
-    expect(get).not.toHaveBeenCalled();
+    await call({ prompt: "fix", use_attached_images: true });
+    expect(get).toHaveBeenCalled();
   });
   it("reads no picture for a declined service the deployment falls back to", async () => {
     const { call, get } = setup({ declined: true, hosted: true });
@@ -343,5 +450,71 @@ describe("generate_image with attached pictures", () => {
     const { call, get } = setup();
     await call({ prompt: "fix", use_attached_images: true }, true);
     expect(get).not.toHaveBeenCalled();
+  });
+});
+
+describe("generate_image with named pictures", () => {
+  it("edits the pictures the bot names, in order, instead of the attached ones", async () => {
+    const { call, get, readFile } = setup({ generated: true, computer: true });
+    expect(
+      await call({ prompt: "same face", images: ["frames/frame.png", "generated"] }),
+    ).toMatchObject({ status: "completed" });
+    expect(readFile).toHaveBeenCalledWith(
+      "computer",
+      expect.stringMatching(/frames\/frame\.png$/),
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(get.mock.calls).toEqual([["key-generated", expect.anything()]]);
+    expect(readFile.mock.invocationCallOrder[0]).toBeLessThan(get.mock.invocationCallOrder[0]!);
+  });
+  it("refuses a chat file the bot may not see", async () => {
+    const { call, get } = setup();
+    expect(await call({ prompt: "fix", images: ["elsewhere"] })).toEqual({
+      error: "Picture 1: no chat file with that artifactId.",
+    });
+    expect(get).not.toHaveBeenCalled();
+  });
+});
+
+describe("generate_image on a computer", () => {
+  it("queues the image for the computer and returns where it will be", async () => {
+    const { call, copyEarlierFiles } = setup({ generated: true, computer: true });
+    expect(await call({ prompt: "a cat" })).toEqual({
+      status: "completed",
+      artifactId: "generated",
+      path: "attachments/generated.png",
+    });
+    expect(copyEarlierFiles).toHaveBeenCalledWith([
+      expect.objectContaining({ artifactId: "generated", mimeType: "image/png" }),
+    ]);
+  });
+  it("returns only the attachment without a computer", async () => {
+    const { call, copyEarlierFiles } = setup({ generated: true });
+    expect(await call({ prompt: "a cat" })).toEqual({
+      status: "completed",
+      artifactId: "generated",
+    });
+    expect(copyEarlierFiles).not.toHaveBeenCalled();
+  });
+});
+
+describe("trial media refusal card", () => {
+  it("posts one inline trial_upgrade card per interactive run when media is blocked on a trial", async () => {
+    const { call, publishedBlocks } = setup({ hosted: true, trial: true });
+    const first = await call({ prompt: "a cat" });
+    const second = await call({ prompt: "a dog" });
+    expect(first).toEqual({
+      error:
+        "Image and video generation is unavailable during a trial. It starts with the paid plan.",
+    });
+    expect(second).toEqual(first);
+    expect(publishedBlocks).toEqual([[{ kind: "trial_upgrade", feature: "media" }]]);
+  });
+
+  it("does not post a trial_upgrade card during unattended routine runs", async () => {
+    const { call, publishedBlocks } = setup({ hosted: true, trial: true, trigger: "routine" });
+    await call({ prompt: "a cat" });
+    expect(publishedBlocks).toEqual([]);
   });
 });

@@ -16,11 +16,11 @@ import {
 import type { Components } from "react-markdown";
 import ReactMarkdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
-import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import type { PluggableList } from "unified";
 import { unified } from "unified";
 import type { HastNode } from "./table-utils";
+import type { LinkifiedTextProps, UserPart } from "./user-markdown";
 import "./markdown.web.css";
 import "./markdown-table.css";
 import { droppedTableHtmlText, linkLabel } from "@rakazo/contracts";
@@ -46,8 +46,9 @@ import {
   parseMarkdownFileHref,
   remarkLocalFileAndUrlLinks,
 } from "./local-links";
-import type { ChatMarkdownProps } from "./markdown";
+import type { ChatMarkdownProps, TrustedLinkSites } from "./markdown";
 import {
+  chatGfm,
   closeUnterminatedFence,
   inlineMarkdownImageSrc,
   isProseFence,
@@ -69,6 +70,7 @@ import {
   useLinkFavicon,
 } from "./markdown";
 import { useMarkdownCopy } from "./markdown-copy";
+import { InReplyAnchor } from "./markdown-in-reply-link.web";
 import { useMarkdownLinkCopy, useMarkdownLinkTrust } from "./markdown-link-prompt";
 import { useLocalFileOpener } from "./markdown-local-file";
 import { chatMathSyntax, rehypeDisplayMath } from "./markdown-math";
@@ -77,6 +79,7 @@ import { MarkdownTable, MarkdownTableSourceContext } from "./markdown-table";
 import { isMermaidFence, mermaidSvgImage } from "./mermaid";
 import { useMermaidSvg } from "./mermaid.web";
 import { PAGE_ICON } from "./page-icon";
+import { majorityDirection } from "./text-direction";
 
 function preserveSkippedTableText() {
   return (tree: HastNode) => {
@@ -96,6 +99,20 @@ function preserveSkippedTableText() {
   };
 }
 
+/** Count visible inline content, including emphasis and the shortened labels of bare URLs. */
+function directionText(node: HastNode): string {
+  if (node.type === "text") return node.value ?? "";
+  if (node.tagName === "a") {
+    const href = hastString(node.properties?.href);
+    const label = href && plainLinkLabel(node, href);
+    if (label !== undefined) return label;
+  }
+  return (node.children ?? [])
+    .filter((child) => !/^(?:ol|ul|blockquote|pre|table|h[1-6])$/.test(child.tagName ?? ""))
+    .map(directionText)
+    .join("");
+}
+
 function setMarkdownDirection() {
   return (tree: HastNode) => {
     const walk = (node: HastNode, parentTag?: string) => {
@@ -105,7 +122,16 @@ function setMarkdownDirection() {
         node.properties.dir = "ltr";
       } else if (/^(?:p|li|h[1-6])$/.test(tag)) {
         node.properties ??= {};
-        node.properties.dir = "auto";
+        node.properties.dir = majorityDirection(directionText(node));
+      }
+      if (tag === "li" || tag === "blockquote") {
+        // CSS :first-child ignores a tight item's leading text, e.g. "Setup" before a heading.
+        const first = node.children?.find((child) => child.type !== "text" || child.value?.trim());
+        if (first && /^(?:p|h[1-6]|blockquote)$/.test(first.tagName ?? "")) {
+          first.properties ??= {};
+          first.properties["data-direction-source"] =
+            first.tagName === "blockquote" ? "quote" : "text";
+        }
       }
       for (const child of node.children ?? []) walk(child, tag);
     };
@@ -623,13 +649,14 @@ function MarkdownPre({
   const streamingSource = useContext(StreamingSourceContext);
   const diagram = mermaidFenceSource(node);
   const language = fenceLanguage(node);
-  const prose = diagram === undefined && isProseFence(language);
+  const code = codeText(codeElement(node));
+  const prose = diagram === undefined && isProseFence(language, code);
   const codeBlock = (
     <CodeBlock
       {...props}
       node={node}
       language={language}
-      copyable={/\S/.test(codeText(codeElement(node)))}
+      copyable={/\S/.test(code)}
       prose={prose}
     />
   );
@@ -670,7 +697,7 @@ function pageOrigin() {
 
 function shouldPromptExternalLink(
   destination: string,
-  trustedSites: readonly string[],
+  trustedSites: TrustedLinkSites,
   confirmExternalLinks: boolean,
 ) {
   if (!markdownLinkNeedsPrompt(destination, pageOrigin(), trustedSites)) return false;
@@ -682,7 +709,7 @@ function shouldPromptExternalLink(
 function holdExternalLink(
   event: MouseEvent<HTMLAnchorElement>,
   request: (url: string) => void,
-  trustedSites: readonly string[],
+  trustedSites: TrustedLinkSites,
   confirmExternalLinks: boolean,
 ) {
   if (event.button !== 0 && event.button !== 1) return;
@@ -805,7 +832,9 @@ export function useLinkPrompt(container: RefObject<HTMLElement | null>): ReactNo
       const href = anchor && element.contains(anchor) ? anchor.getAttribute("href") : null;
       if (!href) return;
       event.preventDefault();
-      open(new URL(href, document.baseURI).href);
+      // A drawn link skips the renderer's protocol check, so it gets the same allowlist here.
+      const target = sanitizeMarkdownUrl(new URL(href, document.baseURI).href);
+      if (target) open(target);
     };
     element.addEventListener("click", hold);
     element.addEventListener("auxclick", hold);
@@ -983,6 +1012,11 @@ function hastText(node: MarkdownHast | undefined): string | undefined {
   return children.map((child) => child.value ?? "").join("");
 }
 
+function plainLinkLabel(node: MarkdownHast | undefined, href: string): string | undefined {
+  const text = hastText(node);
+  return text === undefined ? undefined : linkLabel(text, href);
+}
+
 function hastHasImage(node: MarkdownHast | undefined): boolean {
   return (node?.children ?? []).some((child) => child.tagName === "img" || hastHasImage(child));
 }
@@ -1073,12 +1107,13 @@ function MarkdownAnchor({
   }
   // urlTransform blanks unsafe URLs. Keep their text without a link that opens the app again.
   const opens = Boolean(props.href);
-  const text = hastText(node);
   const link =
     opens && linkFaviconOrigin(href) && !hastHasImage(node) ? (
       <WebsiteLink {...props} href={href}>
-        {text === undefined ? props.children : linkLabel(text, href)}
+        {plainLinkLabel(node, href) ?? props.children}
       </WebsiteLink>
+    ) : href.startsWith("#") ? (
+      <InReplyAnchor {...props} href={href} />
     ) : opens ? (
       <ConfirmableAnchor {...props} />
     ) : (
@@ -1198,7 +1233,7 @@ class PlainTextOnFailure extends Component<{ text: string; children: ReactNode }
 
   override render() {
     return this.state.failed ? (
-      <p dir="auto" className="whitespace-pre-wrap">
+      <p dir={majorityDirection(this.props.text)} className="whitespace-pre-wrap">
         {this.props.text}
       </p>
     ) : (
@@ -1207,30 +1242,39 @@ class PlainTextOnFailure extends Component<{ text: string; children: ReactNode }
   }
 }
 
-export function LinkifiedText({
-  children,
-  onOpenPage,
-}: {
-  children: string;
-  onOpenPage?: (pageId: string) => void;
-}) {
+function userText(part: UserPart, renderText?: (text: string) => ReactNode) {
+  if (part.literal) return part.value;
+  if (part.code) return <code>{part.value}</code>;
+  let content =
+    part.type === "link"
+      ? linkLabel(part.value, part.href)
+      : renderText
+        ? renderText(part.value)
+        : part.value;
+  if (part.bold) content = <strong>{content}</strong>;
+  if (part.italic) content = <em>{content}</em>;
+  if (part.strike) content = <s>{content}</s>;
+  return content;
+}
+
+export function LinkifiedText({ parts, renderText, children, onOpenPage }: LinkifiedTextProps) {
   const { request, dialog } = useExternalLinkConfirm();
   return (
     <ConfirmLinkContext.Provider value={request}>
-      {plainTextLinkParts(children).map((part, index) =>
+      {(parts ?? plainTextLinkParts(children)).map((part, index) =>
         part.type === "text" ? (
-          part.value
+          <Fragment key={index}>{userText(part, renderText)}</Fragment>
         ) : part.type === "page" ? (
           <PageChip key={index} pageId={part.pageId} openPage={onOpenPage}>
-            {part.value}
+            {userText(part)}
           </PageChip>
         ) : linkFaviconOrigin(part.href) ? (
           <WebsiteLink key={index} href={part.href} className="rk-chat-link-in-bubble">
-            {linkLabel(part.value, part.href)}
+            {userText(part)}
           </WebsiteLink>
         ) : (
           <ConfirmableAnchor key={index} href={part.href} className="underline">
-            {part.value}
+            {userText(part)}
           </ConfirmableAnchor>
         ),
       )}
@@ -1240,7 +1284,7 @@ export function LinkifiedText({
 }
 
 const remarkPlugins: PluggableList = [
-  remarkGfm,
+  chatGfm,
   remarkLocalFileAndUrlLinks,
   ...chatMathSyntax,
   remarkBreaks,

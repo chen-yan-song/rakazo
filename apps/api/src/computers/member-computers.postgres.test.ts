@@ -320,15 +320,13 @@ describe.skipIf(!enabled)("each member's own computer with a private bot (Postgr
       scope: "member",
     });
     // Whoever started it, a run in Bob's chat keeps his computer busy, and no other run does.
-    const task = await system.task.create({
-      data: { spaceId, botId, threadId: bobChat.id, userId: alice, prompt: "", status: "queued" },
-    });
+
     const bobsRun = await system.run.create({
       data: {
         spaceId,
         botId,
         threadId: bobChat.id,
-        taskId: task.id,
+        prompt: "",
         userId: alice,
         status: "running",
         trigger: "routine",
@@ -356,7 +354,7 @@ describe.skipIf(!enabled)("each member's own computer with a private bot (Postgr
         spaceId,
         botId,
         threadId: carolChat.id,
-        taskId: task.id,
+        prompt: "",
         userId: carol,
         status: "waiting_takeover",
         trigger: "chat",
@@ -383,9 +381,6 @@ describe.skipIf(!enabled)("each member's own computer with a private bot (Postgr
         where: { memberBotId_memberUserId: { memberBotId: botId, memberUserId: userId } },
       });
     const [bobChat, carolChat] = await Promise.all([chatOf(bob), chatOf(carol)]);
-    const task = await system.task.create({
-      data: { spaceId, botId, threadId: bobChat.id, userId: bob, prompt: "", status: "queued" },
-    });
     const leaseExpiresAt = new Date(Date.now() + 60_000);
     const running = (threadId: string, userId: string, trigger: string) =>
       system.run.create({
@@ -393,7 +388,7 @@ describe.skipIf(!enabled)("each member's own computer with a private bot (Postgr
           spaceId,
           botId,
           threadId,
-          taskId: task.id,
+          prompt: "",
           userId,
           status: "running",
           trigger,
@@ -417,7 +412,6 @@ describe.skipIf(!enabled)("each member's own computer with a private bot (Postgr
     expect(lease).toMatchObject({ computerId: bobs.id, runId: bobsRoutine.id });
     await system.computerExecutionLease.deleteMany({ where: { computerId: bobs.id } });
     await system.run.deleteMany({ where: { id: { in: [bobsRoutine.id, carolsChat.id] } } });
-    await system.task.delete({ where: { id: task.id } });
   });
 
   const backupJob = async (computerId: string) => {
@@ -463,6 +457,9 @@ describe.skipIf(!enabled)("each member's own computer with a private bot (Postgr
     await as(dave).computer.boot({ botId });
     const daves = (await memberComputer(dave))!;
     expect(daves.providerRef).toBeTruthy();
+    const usage = await system.computerRun.findFirstOrThrow({
+      where: { computerId: daves.id, endedAt: null },
+    });
     const departure = await remove(dave);
     expect(await backupJob(daves.id)).toBeDefined();
     const destroy = vi.spyOn(sandbox, "destroy").mockRejectedValueOnce(new Error("provider down"));
@@ -477,6 +474,10 @@ describe.skipIf(!enabled)("each member's own computer with a private bot (Postgr
       memberBotId: null,
     });
     expect(jobs.cancel).not.toHaveBeenCalled();
+    expect(await system.computerRun.findUnique({ where: { id: usage.id } })).toMatchObject({
+      endedAt: null,
+      endReason: null,
+    });
     expect(jobs.enqueue).toHaveBeenCalledWith(
       memberComputerCleanupJob({ spaceId, userId: dave, computerId: daves.id }),
     );
@@ -502,10 +503,15 @@ describe.skipIf(!enabled)("each member's own computer with a private bot (Postgr
     } as unknown as Parameters<typeof createBackgroundJobHandlers>[0]);
     await handlers["computer.member-cleanup"]({ spaceId, userId: dave, computerId: daves.id });
     expect(await system.computer.findUnique({ where: { id: daves.id } })).toBeNull();
+    expect(await system.computerRun.findUnique({ where: { id: usage.id } })).toMatchObject({
+      endedAt: expect.any(Date),
+      endReason: "deleted",
+    });
     expect(await system.computer.findUnique({ where: { id: rejoined.id } })).not.toBeNull();
     expect(destroy).toHaveBeenLastCalledWith(
       expect.objectContaining({ providerRef: daves.providerRef }),
       expect.anything(),
+      { requireRemoval: true },
     );
     destroy.mockRestore();
     await system.$executeRaw`SELECT graphile_worker.remove_job(${memberComputerCleanupJobKey(daves.id)})`;
@@ -529,15 +535,12 @@ describe.skipIf(!enabled)("each member's own computer with a private bot (Postgr
     const bobChat = await system.thread.findUniqueOrThrow({
       where: { memberBotId_memberUserId: { memberBotId: botId, memberUserId: bob } },
     });
-    const task = await system.task.create({
-      data: { spaceId, botId, threadId: bobChat.id, userId: bob, prompt: "", status: "queued" },
-    });
     const waiting = await system.run.create({
       data: {
         spaceId,
         botId,
         threadId: bobChat.id,
-        taskId: task.id,
+        prompt: "",
         userId: bob,
         status: "waiting_takeover",
         trigger: "chat",
@@ -573,6 +576,7 @@ describe.skipIf(!enabled)("each member's own computer with a private bot (Postgr
     expect(destroy).toHaveBeenCalledWith(
       expect.objectContaining({ providerRef: bobs.providerRef }),
       expect.anything(),
+      { requireRemoval: true },
     );
     // Shared again, every member's status is the bot's own computer.
     expect((await as(bob).computer.status({ botId })).computerId).toBe(botComputerId);

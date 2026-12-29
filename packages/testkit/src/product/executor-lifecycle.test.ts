@@ -338,11 +338,13 @@ describeIntegration("run executor lifecycle", () => {
     ]);
 
     expect(results.filter((result) => result === false)).toHaveLength(1);
-    expect(results.filter(Boolean)).toEqual([{ continuationRunId: null }]);
+    expect(results.filter(Boolean)).toEqual([
+      { continuationRunId: null, messageId: expect.any(String) },
+    ]);
     const [run, storedAttempt, task, messages, terminalEvents] = await Promise.all([
       db.run.findUniqueOrThrow({ where: { id: seeded.run.id } }),
       db.attempt.findUniqueOrThrow({ where: { id: attempt.id } }),
-      db.task.findUniqueOrThrow({ where: { id: seeded.task.id } }),
+      db.run.findUniqueOrThrow({ where: { taskId: seeded.task.id }, omit: { prompt: false } }),
       db.message.findMany({ where: { runId: seeded.run.id } }),
       db.event.findMany({
         where: {
@@ -398,9 +400,6 @@ describeIntegration("run executor lifecycle", () => {
     await expect(
       db.attempt.findUniqueOrThrow({ where: { id: attempt.id } }),
     ).resolves.toMatchObject({ status: "running", finishedAt: null });
-    await expect(
-      db.task.findUniqueOrThrow({ where: { id: seeded.task.id } }),
-    ).resolves.toMatchObject({ status: "queued" });
     expect(await db.message.count({ where: { runId: seeded.run.id } })).toBe(0);
     expect(await db.event.count({ where: { runId: seeded.run.id } })).toBe(0);
   });
@@ -452,7 +451,7 @@ describeIntegration("run executor lifecycle", () => {
     const [continuation, steering] = await Promise.all([
       db.run.findUniqueOrThrow({
         where: { id: continuationRunId! },
-        include: { task: true },
+        omit: { prompt: false },
       }),
       db.steeringMessage.findMany({
         where: { botId: seeded.bot.id },
@@ -460,7 +459,7 @@ describeIntegration("run executor lifecycle", () => {
       }),
     ]);
     expect(continuation).toMatchObject({ status: "queued", trigger: "follow_up" });
-    expect(continuation.task.prompt).toBe("Respond to the user's steering context.");
+    expect(continuation.prompt).toBe("Respond to the user's steering context.");
     expect(steering).toHaveLength(2);
     expect(steering).toEqual(
       expect.arrayContaining([
@@ -538,12 +537,12 @@ describeIntegration("run executor lifecycle", () => {
     await expect(
       db.run.findUniqueOrThrow({
         where: { id: continuationRunId! },
-        include: { task: true },
+        omit: { prompt: false },
       }),
     ).resolves.toMatchObject({
       status: "queued",
       trigger: "follow_up",
-      task: { prompt: "Respond to the user's steering context." },
+      prompt: "Respond to the user's steering context.",
     });
     await expect(
       db.steeringMessage.findFirstOrThrow({ where: { botId: seeded.bot.id } }),
@@ -754,22 +753,13 @@ describeIntegration("run executor lifecycle", () => {
       where: { groupId: group.id },
       orderBy: { createdAt: "asc" },
     });
-    const task = await db.task.create({
-      data: {
-        spaceId: me.spaceId,
-        botId: member.botId,
-        threadId: thread.id,
-        userId: me.userId,
-        prompt: "keep working",
-        status: "queued",
-      },
-    });
+
     const activeRun = await db.run.create({
       data: {
         spaceId: me.spaceId,
         botId: member.botId,
         threadId: thread.id,
-        taskId: task.id,
+        prompt: "keep working",
         userId: me.userId,
         status: "running",
         trigger: "user",
@@ -1687,22 +1677,22 @@ describeIntegration("run executor lifecycle", () => {
     });
     if (computerMode) await rpc(cookie, "bots/setComputer", { botId: bot.id, mode: computerMode });
     const thread = await db.thread.findUniqueOrThrow({ where: { botId: bot.id } });
-    const task = await db.task.create({
-      data: {
-        spaceId: me.spaceId,
-        botId: bot.id,
-        threadId: thread.id,
-        userId: me.userId,
-        prompt,
-        status: "queued",
-      },
-    });
+    const task = {
+      id: crypto.randomUUID(),
+      spaceId: me.spaceId,
+      botId: bot.id,
+      threadId: thread.id,
+      userId: me.userId,
+      prompt,
+      status: "queued",
+    };
     const run = await db.run.create({
       data: {
         spaceId: me.spaceId,
         botId: bot.id,
         threadId: thread.id,
         taskId: task.id,
+        prompt: task.prompt,
         userId: me.userId,
         status: runState.status ?? "queued",
         trigger: "user",
@@ -1727,22 +1717,12 @@ describeIntegration("run executor lifecycle", () => {
       completedAt?: Date;
     },
   ) {
-    const task = await db.task.create({
-      data: {
-        spaceId: seeded.me.spaceId,
-        botId: seeded.bot.id,
-        threadId: seeded.thread.id,
-        userId: seeded.me.userId,
-        prompt: label,
-        status: "queued",
-      },
-    });
     return db.run.create({
       data: {
         spaceId: seeded.me.spaceId,
         botId: seeded.bot.id,
         threadId: seeded.thread.id,
-        taskId: task.id,
+        prompt: label,
         userId: seeded.me.userId,
         trigger: "user",
         ...runState,

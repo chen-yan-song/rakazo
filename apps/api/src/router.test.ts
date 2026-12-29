@@ -14,6 +14,7 @@ import * as adapters from "@rakazo/adapters";
 import { LocalAgentHomeStore, serializeModelSecret } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
+import { accountPreferencesChangesScope } from "@rakazo/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RouterDeps } from "./router.js";
 import { createRouter as createRouterWith } from "./router.js";
@@ -46,6 +47,7 @@ describe("account preferences", () => {
       );
     const prisma = {
       user: {
+        findFirst: async () => null,
         update,
         updateMany,
         findUnique: vi.fn(async () => ({ timezone: user.timezone })),
@@ -143,6 +145,28 @@ describe("account preferences", () => {
       anonymous.analytics.screen({ screen: "chat", surface: "web" }),
     ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
     expect(capture).toHaveBeenCalledTimes(1);
+  });
+
+  it("records voice timings without accepting conversation content", async () => {
+    const { deps, actor } = preferencesDeps("robot");
+    const capture = vi.fn();
+    deps.analytics = { capture, setPersonProperties: vi.fn(), flush: async () => undefined };
+    const client = createRouterClient(createRouter(deps), { context: { actor } as never });
+    const event = {
+      surface: "ios",
+      mode: "fallback",
+      outcome: "playing",
+      elapsedMs: 350,
+      playbackStartMs: 350,
+    } as const;
+    await client.analytics.voiceTiming(event);
+    await expect(
+      client.analytics.voiceTiming({ ...event, text: "private" } as never),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(capture).toHaveBeenCalledExactlyOnceWith(actor.userId, {
+      name: "voice_timing",
+      ...event,
+    });
   });
 
   it("reports model credential store outages as service unavailable", async () => {
@@ -315,6 +339,86 @@ describe("account preferences", () => {
     expect(fetch).not.toHaveBeenCalled();
     await request(true);
     expect(fetch).toHaveBeenCalled();
+  });
+
+  it("offers Postiz MCP OAuth on hosted origins and Postiz Public API without MCP discovery on ordinary self-hosts", async () => {
+    const postizFeed = {
+      results: [
+        {
+          domain: "postiz.com",
+          name: "Postiz",
+          description: "Schedule posts",
+          url: "https://integrations.example/postiz.com/",
+          surfaces: [
+            {
+              kind: "mcp",
+              slug: "postiz-oauth",
+              url: "https://api.postiz.com/mcp-oauth-dynamic",
+              auth: { kind: "oauth" },
+            },
+            {
+              kind: "openapi",
+              slug: "postiz-api",
+              url: "https://docs.postiz.com/public-api/openapi.json",
+              auth: { kind: "token", header: "Authorization: {key}" },
+            },
+          ],
+        },
+      ],
+    };
+
+    const runForOrigin = async (webOrigin: string) => {
+      const { actor, deps } = preferencesDeps("robot");
+      deps.env = { ...deps.env, webOrigin };
+      deps.remoteConnectors = {
+        fetch: vi.fn(
+          async () =>
+            new Response(JSON.stringify(postizFeed), {
+              headers: { "content-type": "application/json" },
+            }),
+        ),
+      } as RouterDeps["remoteConnectors"];
+      const handler = new RPCHandler(createRouter(deps));
+      const presetsRes = await handle(
+        handler,
+        new Request("http://127.0.0.1/rpc/capabilities/sourcePresets", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ json: {} }),
+        }),
+        { prefix: "/rpc", context: { actor } },
+      );
+      const searchRes = await handle(
+        handler,
+        new Request("http://127.0.0.1/rpc/capabilities/catalogSearch", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ json: { query: "postiz", usePublicCatalog: true } }),
+        }),
+        { prefix: "/rpc", context: { actor } },
+      );
+      return {
+        presets: ((await presetsRes.json()) as { json: Array<{ id: string; kind?: string }> }).json,
+        search: (
+          (await searchRes.json()) as {
+            json: { results: Array<{ surfaces: Array<{ kind: string; source: string | null }> }> };
+          }
+        ).json,
+      };
+    };
+
+    const hosted = await runForOrigin("https://app.rakazo.com");
+    expect(hosted.presets.map((p) => p.id)).toContain("postiz");
+    expect(hosted.presets.map((p) => p.id)).not.toContain("postiz-api");
+    expect(hosted.search.results[0]?.surfaces.map((s) => s.kind)).toEqual(["mcp", "openapi"]);
+
+    const selfHosted = await runForOrigin("https://rakazo.self-hosted.example");
+    expect(selfHosted.presets.map((p) => p.id)).not.toContain("postiz");
+    expect(selfHosted.presets.find((p) => p.id === "postiz-api")).toMatchObject({
+      id: "postiz-api",
+      kind: "api",
+    });
+    expect(selfHosted.search.results[0]?.surfaces.map((s) => s.kind)).toEqual(["openapi"]);
   });
 
   it("accepts an avatar style from an older app without storing it", async () => {
@@ -694,21 +798,15 @@ describe("billing", () => {
     billing?: RouterDeps["billing"],
     signupSurvey: { userId: string } | null = null,
     analytics?: RouterDeps["analytics"],
-    experiment?: {
-      assignment: NonNullable<RouterDeps["experiments"]>;
-      surface: string;
-      hadPlan?: boolean;
-    },
   ) {
     const prisma = {
       user: {
+        findFirst: async () => null,
         findUniqueOrThrow: vi.fn().mockResolvedValue({
           email: "user@rakazo.test",
           name: "Test User",
           avatarStyle: "robot",
           signupSurvey,
-          signupSurface: experiment?.surface,
-          billingTrialUsedAt: experiment?.hadPlan ? surveyCreatedAt : null,
           secrets: [],
         }),
       },
@@ -720,7 +818,6 @@ describe("billing", () => {
       prisma,
       billing,
       analytics,
-      experiments: experiment?.assignment,
       env: {
         defaultProvider: "fake",
         defaultModel: "fake-model",
@@ -774,35 +871,6 @@ describe("billing", () => {
     await expect(billingDeps(false, billing, { userId: "user-1" }).me()).resolves.toMatchObject({
       needsSignupSurvey: false,
     });
-  });
-
-  it("only moves the survey for web and desktop signups assigned survey-first", async () => {
-    const billing = { status: vi.fn() } as unknown as RouterDeps["billing"];
-    const assignment = {
-      variant: vi.fn().mockReturnValue("survey-first"),
-      tags: vi.fn(),
-      running: vi.fn(),
-    };
-    for (const surface of ["web", "desktop", "ios"]) {
-      const client = billingDeps(false, billing, null, undefined, { assignment, surface });
-      await expect(client.me()).resolves.toMatchObject({
-        signupSurveyBeforePayment: surface !== "ios",
-      });
-    }
-    expect(assignment.variant).toHaveBeenCalledWith("signup-survey-order", "user-1");
-    await expect(
-      billingDeps(false, billing, null, undefined, {
-        assignment,
-        surface: "web",
-        hadPlan: true,
-      }).me(),
-    ).resolves.toMatchObject({ signupSurveyBeforePayment: false });
-    await expect(
-      billingDeps(false, billing, { userId: "user-1" }, undefined, {
-        assignment,
-        surface: "web",
-      }).me(),
-    ).resolves.toMatchObject({ signupSurveyBeforePayment: false });
   });
 
   it("sends survey choices and email-redacted text to analytics on billing deployments", async () => {
@@ -905,6 +973,7 @@ describe("updater owner gate", () => {
   function updaterDeps() {
     const prisma = {
       user: {
+        findUnique: async () => null,
         findUniqueOrThrow: vi.fn().mockResolvedValue({
           email: "user@rakazo.test",
           name: "Test User",
@@ -1001,7 +1070,11 @@ describe("server operation authorization", () => {
   it.each([false, true])(
     "rejects server administration even with legacy owner flag %s",
     async (isDeploymentOwner) => {
-      const prisma = { deploymentSettings: { update: vi.fn() }, $transaction: vi.fn() };
+      const prisma = {
+        user: { findUnique: async () => null },
+        deploymentSettings: { update: vi.fn() },
+        $transaction: vi.fn(),
+      };
       const client = createRouterClient(
         createRouter({
           prisma,
@@ -1249,6 +1322,7 @@ describe("export.bot", () => {
         findMany: vi.fn().mockResolvedValue([{ id: "member-chat", memberBotId: "bot-1" }]),
         findUniqueOrThrow: vi.fn().mockResolvedValue({ id: "member-chat" }),
       },
+      $queryRaw: vi.fn().mockResolvedValue([]),
       memoryDocument: { findMany: vi.fn().mockResolvedValue([]) },
       routine: { findMany: vi.fn().mockResolvedValue([]) },
       message: { findMany: vi.fn().mockResolvedValue([]) },
@@ -1372,35 +1446,87 @@ describe("memory documents", () => {
   const actor = { userId: "user-1", spaceId: "space-1", email: "user@rakazo.test" };
 
   function memoryClient(
-    doc: { id: string; path: string; scope: string; botId: string | null } | null,
+    doc: {
+      id: string;
+      path: string;
+      scope: string;
+      botId: string | null;
+      bot?: Record<string, unknown>;
+    } | null,
     session: typeof actor | null = actor,
+    memberDoc: { id: string; path: string; botId: string } | null = null,
   ) {
     const memoryDocument = { findFirst: vi.fn(async () => doc) };
-    const memory = { remove: vi.fn(async () => ({ removed: true })) };
+    const memberMemoryDocument = { findFirst: vi.fn(async () => memberDoc) };
+    const memory = {
+      commit: vi.fn(async (input: { path: string; content: string }) => ({
+        id: doc?.id ?? memberDoc?.id ?? "doc-1",
+        path: input.path,
+        content: input.content,
+        revision: 2,
+      })),
+      remove: vi.fn(async () => ({ removed: true })),
+    };
+    const publishSpaceChange = vi.fn(async () => undefined);
     const deps = {
-      prisma: { memoryDocument },
+      prisma: { memoryDocument, memberMemoryDocument },
       memory,
+      events: { publishSpaceChange },
       env: { webOrigin: "https://example.test" },
     } as unknown as RouterDeps;
     const client = createRouterClient(createRouter(deps), { context: { actor: session } as never });
-    return { client, memoryDocument, memory };
+    return { client, memoryDocument, memory, publishSpaceChange };
   }
 
   it("deletes a memory document owned by the caller through the memory store", async () => {
-    const { client, memoryDocument, memory } = memoryClient({
+    const { client, memoryDocument, memory, publishSpaceChange } = memoryClient({
       id: "doc-1",
       path: "projects/retired.md",
       scope: "bot",
       botId: "bot-1",
+      bot: {
+        id: "bot-1",
+        userId: "user-1",
+        conversationMode: "shared",
+        access: "space",
+        spaceRole: "editor",
+      },
     });
     await expect(client.memory.remove({ documentId: "doc-1" })).resolves.toEqual({ ok: true });
     expect(memoryDocument.findFirst).toHaveBeenCalledWith({
       where: { id: "doc-1", spaceId: "space-1" },
-      include: { bot: { select: { userId: true, conversationMode: true } } },
+      include: {
+        bot: {
+          select: { id: true, userId: true, conversationMode: true, access: true, spaceRole: true },
+        },
+      },
     });
     expect(memory.remove).toHaveBeenCalledWith(
       { id: "doc-1", scope: "bot", botId: "bot-1", path: "projects/retired.md" },
       expect.objectContaining({ spaceId: "space-1", userId: "user-1" }),
+    );
+    expect(publishSpaceChange).toHaveBeenCalledWith("space-1", "memory");
+  });
+
+  it("signals memory subscribers on update for shared and private member documents", async () => {
+    const shared = memoryClient({
+      id: "doc-1",
+      path: "MEMORY.md",
+      scope: "user",
+      botId: null,
+    });
+    await shared.client.memory.update({ documentId: "doc-1", content: "updated" });
+    expect(shared.publishSpaceChange).toHaveBeenCalledWith("space-1", "memory");
+
+    const privateMem = memoryClient(null, actor, {
+      id: "doc-member",
+      path: "MEMORY.md",
+      botId: "bot-1",
+    });
+    await privateMem.client.memory.update({ documentId: "doc-member", content: "private" });
+    expect(privateMem.publishSpaceChange).toHaveBeenCalledWith(
+      accountPreferencesChangesScope("user-1"),
+      "memory",
     );
   });
 

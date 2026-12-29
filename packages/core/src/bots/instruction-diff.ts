@@ -166,3 +166,93 @@ export function instructionUpdateDiff(before: string, after: string): string {
   flush();
   return out.join("\n");
 }
+
+const UNIFIED_CONTEXT_LINES = 3;
+const MAX_UNIFIED_DIFF_CHARS = 40_000;
+
+/**
+ * 将文件的变更前后文本生成标准 unified diff 与增删行数统计，
+ * 复用 Myers 行差异算法；无实质差异时返回 null。
+ */
+export function createUnifiedFileDiff(
+  filePath: string,
+  before: string,
+  after: string,
+): { additions: number; deletions: number; diff: string } | null {
+  if (before === after) return null;
+  const beforeLines = before === "" ? [] : before.replace(/\r\n/g, "\n").split("\n");
+  const afterLines = after === "" ? [] : after.replace(/\r\n/g, "\n").split("\n");
+  const edits = diffLines(beforeLines, afterLines);
+  let additions = 0;
+  let deletions = 0;
+  const changedIndexes: number[] = [];
+  edits.forEach((line, index) => {
+    if (line.sign === "+") {
+      additions += 1;
+      changedIndexes.push(index);
+    } else if (line.sign === "-") {
+      deletions += 1;
+      changedIndexes.push(index);
+    }
+  });
+  if (changedIndexes.length === 0) return null;
+
+  // 将相邻的变更窗口合并为 hunk，避免产生重复上下文。
+  const ranges: Array<[number, number]> = [];
+  for (const idx of changedIndexes) {
+    const start = Math.max(0, idx - UNIFIED_CONTEXT_LINES);
+    const end = Math.min(edits.length - 1, idx + UNIFIED_CONTEXT_LINES);
+    const prev = ranges.at(-1);
+    if (prev && start <= prev[1] + 1) {
+      prev[1] = Math.max(prev[1], end);
+    } else {
+      ranges.push([start, end]);
+    }
+  }
+
+  // 预计算每个编辑项对应的旧/新起始行号（1-based）。
+  const oldLineAt: number[] = [];
+  const newLineAt: number[] = [];
+  let oldCursor = 1;
+  let newCursor = 1;
+  for (const edit of edits) {
+    oldLineAt.push(oldCursor);
+    newLineAt.push(newCursor);
+    if (edit.sign === " ") {
+      oldCursor += 1;
+      newCursor += 1;
+    } else if (edit.sign === "-") {
+      oldCursor += 1;
+    } else {
+      newCursor += 1;
+    }
+  }
+
+  const normalizedPath = filePath.replace(/^\/+/, "");
+  const header = [
+    `diff --git a/${normalizedPath} b/${normalizedPath}`,
+    before === "" ? "--- /dev/null" : `--- a/${normalizedPath}`,
+    after === "" ? "+++ /dev/null" : `+++ b/${normalizedPath}`,
+  ];
+  const body: string[] = [];
+  for (const [start, end] of ranges) {
+    let oldCount = 0;
+    let newCount = 0;
+    for (let i = start; i <= end; i += 1) {
+      const sign = edits[i]!.sign;
+      if (sign === " " || sign === "-") oldCount += 1;
+      if (sign === " " || sign === "+") newCount += 1;
+    }
+    const oldStart = oldCount === 0 ? Math.max(0, oldLineAt[start]! - 1) : oldLineAt[start]!;
+    const newStart = newCount === 0 ? Math.max(0, newLineAt[start]! - 1) : newLineAt[start]!;
+    body.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`);
+    for (let i = start; i <= end; i += 1) {
+      const edit = edits[i]!;
+      body.push(`${edit.sign}${edit.text}`);
+    }
+  }
+  const full = [...header, ...body].join("\n");
+  const diff =
+    full.length > MAX_UNIFIED_DIFF_CHARS ? `${full.slice(0, MAX_UNIFIED_DIFF_CHARS)}\n` : full;
+  return { additions, deletions, diff };
+}

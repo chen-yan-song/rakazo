@@ -49,11 +49,11 @@ function BotProfileScreen() {
   const name = displayName(bot?.name ?? nameParam, t`Bot`);
   const { routines } = useBotRoutines(botId);
   const me = useScreenQuery(rpcQuery("me")).data;
-  const actions = useBotProfileActions(
-    botId,
-    name,
-    Boolean(me?.templateSharingEnabled && bot?.ownerId === me.userId),
-  );
+  const actions = useBotProfileActions(botId, name, {
+    shareable: Boolean(me?.templateSharingEnabled && bot?.ownerId === me.userId),
+    canManageAccess: bot?.canManageAccess ?? true,
+    canClear: bot?.conversationMode === "private" || (bot?.canEdit ?? true),
+  });
   // The chat list's Silence notifications saves the same setting.
   const notify = useNotifyOnFinish(botId, bot?.notifyOnFinish ?? true, (error) =>
     Alert.alert(t`Could not update notifications`, errorText(error, t`Try again.`)),
@@ -77,6 +77,7 @@ function BotProfileScreen() {
         {bot ? (
           <BotAvatar
             color={bot.color}
+            isPrimary={bot.isPrimary}
             avatarSet={bot.avatarSet}
             identity={bot.id}
             size={96}
@@ -157,7 +158,7 @@ function BotProfileScreen() {
           }
           onPress={() => router.push({ pathname: "/artifacts", params: { botId } })}
         />
-        {bot?.meetingsEnabled ? (
+        {bot ? (
           <SettingsRow
             key="meetings"
             accessibilityRole="button"
@@ -172,7 +173,7 @@ function BotProfileScreen() {
       </SettingsGroup>
       <BotEmailGroup botId={botId} botName={name} />
       {bot ? (
-        <SettingsGroup footer={t`Get notified when this Bot finishes or needs input`}>
+        <SettingsGroup footer={t`Get notified when this bot finishes or needs input`}>
           <SettingsSwitch
             key="notifications"
             label={t`Notifications`}
