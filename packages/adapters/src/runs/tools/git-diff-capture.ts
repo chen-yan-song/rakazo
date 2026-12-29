@@ -13,6 +13,107 @@ const MAX_REPO_CANDIDATES = 3;
 const IGNORED_LOCKFILE_RE =
   /(?:^|\/)(?:package[-.]lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/i;
 
+/** 黑名单：Bot 资料库、工作区沉淀目录及依赖目录，绝不作为代码改动采集。 */
+const IGNORED_NON_CODE_PATH_RE =
+  /(?:^|\/)(?:shared|bots|grok-history|需求归档|\.rakazo-dev-branches|node_modules)(?:\/|$)/i;
+
+const ABS_PROJECT_PATH_RE = /\/Documents\/pro\/[^\s`"')\]}>,，。；;]+/g;
+const KNOWN_REPO_NAME_RE =
+  /\b(?:hobbit|falcon|rakazo|international|dinoreadingclub|dinoai)[-_][a-z0-9][a-z0-9._-]{1,60}\b/gi;
+const REPO_SUFFIX_IGNORED = new Set(["src", "apps", "packages", "node_modules", "dist", "build"]);
+
+/** 判断路径是否命中非代码文件/资料库黑名单（lockfile、shared/、bots/ 等）。 */
+export function isIgnoredDiffPath(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, "/");
+  return IGNORED_LOCKFILE_RE.test(normalized) || IGNORED_NON_CODE_PATH_RE.test(normalized);
+}
+
+/**
+ * 从 Bot 配置（名称/简介/指令）及当前任务文本中提取白名单代码项目名或仓库路径。
+ * 若返回空数组，说明该 Bot 未绑定或未涉及任何代码项目，后续不采集 git diff。
+ */
+export function extractBotAllowedProjects(
+  bot?: { name?: string | null; description?: string | null; instructions?: string | null } | null,
+  extraTexts: readonly (string | null | undefined)[] = [],
+): string[] {
+  const found: string[] = [];
+  const pushUnique = (raw: string) => {
+    const cleaned = raw.trim().replace(/[).,;:，。；：]+$/, "");
+    if (!cleaned || REPO_SUFFIX_IGNORED.has(cleaned.toLowerCase())) return;
+    if (!found.some((item) => item.toLowerCase() === cleaned.toLowerCase())) {
+      found.push(cleaned);
+    }
+  };
+
+  const sources: string[] = [];
+  if (bot?.name) sources.push(bot.name);
+  if (bot?.description) sources.push(bot.description);
+  if (bot?.instructions) sources.push(bot.instructions);
+  for (const text of extraTexts) {
+    if (text) sources.push(text);
+  }
+
+  for (const text of sources) {
+    ABS_PROJECT_PATH_RE.lastIndex = 0;
+    let match = ABS_PROJECT_PATH_RE.exec(text);
+    while (match !== null) {
+      const idx = text.indexOf("/Documents/pro/", match.index);
+      const prefix = idx > 0 ? text.slice(Math.max(0, idx - 40), idx) : "";
+      const fullStart = prefix.lastIndexOf("/Users/");
+      const candidate = fullStart >= 0 ? `${prefix.slice(fullStart)}${match[0]}` : match[0];
+      const segments = candidate.split("/Documents/pro/")[1]?.split("/").filter(Boolean) ?? [];
+      if (segments.length >= 2 && segments[0] !== "cursor") {
+        pushUnique(
+          `${candidate.split("/Documents/pro/")[0]}/Documents/pro/${segments[0]}/${segments[1]}`,
+        );
+      } else if (segments.length >= 1) {
+        pushUnique(segments[0]!);
+      }
+      match = ABS_PROJECT_PATH_RE.exec(text);
+    }
+
+    KNOWN_REPO_NAME_RE.lastIndex = 0;
+    let repoMatch = KNOWN_REPO_NAME_RE.exec(text);
+    while (repoMatch !== null) {
+      pushUnique(repoMatch[0]);
+      repoMatch = KNOWN_REPO_NAME_RE.exec(text);
+    }
+  }
+
+  return found.slice(0, 12);
+}
+
+/**
+ * 结合黑名单与白名单过滤候选仓库目录：
+ * 1. 先剔除处于资料库/依赖黑名单下的目录；
+ * 2. 白名单为空时直接返回 `[]`（该 Bot 不涉及代码项目，不采集）；
+ * 3. 白名单非空时，仅保留路径段或完整路径匹配白名单项目的目录。
+ */
+export function filterRepoCandidatesByAllowlist(
+  candidates: readonly string[],
+  allowedProjects: readonly string[],
+): string[] {
+  if (allowedProjects.length === 0) return [];
+  const normalizedAllowed = allowedProjects
+    .map((item) => item.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase())
+    .filter(Boolean);
+  if (normalizedAllowed.length === 0) return [];
+
+  return candidates.filter((dir) => {
+    const normDir = dir.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (!normDir || isIgnoredDiffPath(normDir)) return false;
+    const lowerDir = normDir.toLowerCase();
+    const segments = lowerDir.split("/").filter(Boolean);
+
+    return normalizedAllowed.some((proj) => {
+      if (proj.includes("/")) {
+        return lowerDir === proj || lowerDir.startsWith(`${proj}/`) || lowerDir.endsWith(proj);
+      }
+      return segments.includes(proj);
+    });
+  });
+}
+
 /** 判断命令是否几乎确定是只读查询，避免每次执行 `ls` / `df` / `cat` 都额外探测 git diff。 */
 export function commandMightModifyFiles(command: string): boolean {
   const trimmed = command.trim();
@@ -81,8 +182,8 @@ export function parseGitDiffToFileChanges(diffOutput: string): CapturedFileChang
     if (/^Binary files |^GIT binary patch/m.test(rawSection)) continue;
     const filePath = parseSectionPath(rawSection);
     if (!filePath) continue;
-    // 统一忽略 lockfile（无论改动大小），避免噪声干扰代码审查。
-    if (IGNORED_LOCKFILE_RE.test(filePath)) continue;
+    // 统一忽略 lockfile 与 Bot 资料库目录，避免噪声干扰代码审查。
+    if (isIgnoredDiffPath(filePath)) continue;
 
     let additions = 0;
     let deletions = 0;

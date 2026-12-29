@@ -1,7 +1,9 @@
 import {
   buildGitDiffProbeCommand,
   commandMightModifyFiles,
+  extractBotAllowedProjects,
   extractGitRepoCandidates,
+  filterRepoCandidatesByAllowlist,
   parseGitDiffToFileChanges,
 } from "./git-diff-capture.js";
 import { mergeAndPublishRunFileChanges } from "./run-tools-files.js";
@@ -780,40 +782,46 @@ export const computerTools: ToolHandlers = {
         exitCode: redacted.code,
         output: commandOutput(redacted, false).slice(-COMPUTER_COMMAND_OUTPUT_MAX_CHARS),
       });
-      // 若沙箱命令可能修改了 Git 仓库，只读抓取 git diff 并更新本回合变更卡片。
+      // 若沙箱命令可能修改了 Git 仓库，仅对命中该 Bot 白名单且不在资料库黑名单的目录抓取 git diff。
       if (redacted.code === 0 && commandMightModifyFiles(command)) {
-        const candidates = extractGitRepoCandidates(command, cwd);
-        await bestEffort(
-          "Capture sandbox git diff after shell",
-          (async () => {
-            const collected = [];
-            for (const dir of candidates) {
-              const probe = await observeShellCommand(
-                deps.sandbox.execute(
-                  computer,
-                  {
-                    argv: shellEnvironment
-                      ? nativeShellCommandArgv(
-                          buildGitDiffProbeCommand(dir, shellEnvironment.platform),
-                          shellEnvironment,
-                        )
-                      : ["bash", "-lc", buildGitDiffProbeCommand(dir)],
-                    cwd: dir,
-                    timeoutMs: 5_000,
-                  },
-                  context,
-                ),
-                { secrets: ctx.secrets },
-              );
-              if (probe.result.stdout) {
-                collected.push(...parseGitDiffToFileChanges(probe.result.stdout));
-              }
-            }
-            if (collected.length > 0) {
-              await mergeAndPublishRunFileChanges(ctx, collected);
-            }
-          })(),
+        const allowedProjects = extractBotAllowedProjects(ctx.bot, [ctx.task.prompt]);
+        const candidates = filterRepoCandidatesByAllowlist(
+          extractGitRepoCandidates(command, cwd),
+          allowedProjects,
         );
+        if (candidates.length > 0) {
+          await bestEffort(
+            "Capture sandbox git diff after shell",
+            (async () => {
+              const collected = [];
+              for (const dir of candidates) {
+                const probe = await observeShellCommand(
+                  deps.sandbox.execute(
+                    computer,
+                    {
+                      argv: shellEnvironment
+                        ? nativeShellCommandArgv(
+                            buildGitDiffProbeCommand(dir, shellEnvironment.platform),
+                            shellEnvironment,
+                          )
+                        : ["bash", "-lc", buildGitDiffProbeCommand(dir)],
+                      cwd: dir,
+                      timeoutMs: 5_000,
+                    },
+                    context,
+                  ),
+                  { secrets: ctx.secrets },
+                );
+                if (probe.result.stdout) {
+                  collected.push(...parseGitDiffToFileChanges(probe.result.stdout));
+                }
+              }
+              if (collected.length > 0) {
+                await mergeAndPublishRunFileChanges(ctx, collected);
+              }
+            })(),
+          );
+        }
       }
       const screenTool =
         redacted.code && NO_DISPLAY_OUTPUT.test(`${redacted.stderr}\n${redacted.stdout}`)

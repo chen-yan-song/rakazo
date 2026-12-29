@@ -36,7 +36,9 @@ import type { RunContext } from "../assembly/run-context.js";
 import {
   buildGitDiffProbeCommand,
   commandMightModifyFiles,
+  extractBotAllowedProjects,
   extractGitRepoCandidates,
+  filterRepoCandidatesByAllowlist,
   parseGitDiffToFileChanges,
 } from "./git-diff-capture.js";
 import type { ToolCall } from "./run-tool-gate.js";
@@ -283,46 +285,52 @@ export async function userComputerShell(ctx: RunContext, call: ToolCall) {
       { secrets: ctx.secrets },
     );
     if (!observed.completion) {
-      // 若命令可能修改了本机 Git 仓库，只读抓取 git diff 并更新本回合的变更卡片。
+      // 若命令可能修改了本机 Git 仓库，仅对命中该 Bot 白名单且不在资料库黑名单的目录抓取 git diff。
       if (observed.result.code === 0 && commandMightModifyFiles(command)) {
         const fallbackCwd = userComputerCwd(environment, call.args.cwd);
-        const candidates = extractGitRepoCandidates(command, fallbackCwd);
-        await bestEffort(
-          "Capture local git diff after user_computer_shell",
-          (async () => {
-            const collected = [];
-            for (const dir of candidates) {
-              const resolvedDir = userComputerCwd(environment, dir);
-              const probe = await observeShellCommand(
-                devices.request<ProcessEvent>(
-                  owner,
-                  {
-                    method: "execute",
-                    botId: bot.id,
-                    runId,
-                    command: {
-                      argv: nativeShellCommandArgv(
-                        buildGitDiffProbeCommand(resolvedDir, environment.platform),
-                        environment,
-                      ),
-                      cwd: resolvedDir,
-                      timeoutMs: 5_000,
-                    },
-                  },
-                  signal,
-                  deviceId,
-                ),
-                { secrets: ctx.secrets },
-              );
-              if (probe.result.stdout) {
-                collected.push(...parseGitDiffToFileChanges(probe.result.stdout));
-              }
-            }
-            if (collected.length > 0) {
-              await mergeAndPublishRunFileChanges(ctx, collected);
-            }
-          })(),
+        const allowedProjects = extractBotAllowedProjects(bot, [ctx.task.prompt]);
+        const candidates = filterRepoCandidatesByAllowlist(
+          extractGitRepoCandidates(command, fallbackCwd),
+          allowedProjects,
         );
+        if (candidates.length > 0) {
+          await bestEffort(
+            "Capture local git diff after user_computer_shell",
+            (async () => {
+              const collected = [];
+              for (const dir of candidates) {
+                const resolvedDir = userComputerCwd(environment, dir);
+                const probe = await observeShellCommand(
+                  devices.request<ProcessEvent>(
+                    owner,
+                    {
+                      method: "execute",
+                      botId: bot.id,
+                      runId,
+                      command: {
+                        argv: nativeShellCommandArgv(
+                          buildGitDiffProbeCommand(resolvedDir, environment.platform),
+                          environment,
+                        ),
+                        cwd: resolvedDir,
+                        timeoutMs: 5_000,
+                      },
+                    },
+                    signal,
+                    deviceId,
+                  ),
+                  { secrets: ctx.secrets },
+                );
+                if (probe.result.stdout) {
+                  collected.push(...parseGitDiffToFileChanges(probe.result.stdout));
+                }
+              }
+              if (collected.length > 0) {
+                await mergeAndPublishRunFileChanges(ctx, collected);
+              }
+            })(),
+          );
+        }
       }
       return call.finish(observed.result);
     }

@@ -74,10 +74,13 @@ function splitPatchByFile(text: string): FileChangeItem[] {
 const FENCED_DIFF_RE = /```(?:diff|patch)?\s*\n([\s\S]*?)```/gi;
 const IGNORED_LOCKFILE_RE =
   /(?:^|\/)(?:package[-.]lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/i;
+const IGNORED_NON_CODE_PATH_RE =
+  /(?:^|\/)(?:shared|bots|grok-history|需求归档|\.rakazo-dev-branches|node_modules)(?:\/|$)/i;
 
-/** 过滤 lockfile（无论改动大小），避免在变更卡片与审查面板里出现噪声文件。 */
+/** 过滤 lockfile 与 Bot 资料库目录，避免在变更卡片与审查面板里出现非代码噪声文件。 */
 function isReviewableFile(file: FileChangeItem): boolean {
-  return !IGNORED_LOCKFILE_RE.test(file.path.replace(/\\/g, "/"));
+  const normalized = file.path.replace(/\\/g, "/");
+  return !IGNORED_LOCKFILE_RE.test(normalized) && !IGNORED_NON_CODE_PATH_RE.test(normalized);
 }
 
 /**
@@ -143,7 +146,7 @@ const REPO_SUFFIX_IGNORED = new Set([
  * 若返回空数组，说明该任务未涉及任何本地代码项目，前端直接隐藏「审查」入口。
  */
 export function extractReferencedProjects(
-  bot: { name?: string | null; instructions?: string | null } | undefined,
+  bot: { name?: string | null; description?: string | null; instructions?: string | null } | undefined,
   messages: readonly Pick<ThreadMessage, "blocks">[],
 ): string[] {
   const found: string[] = [];
@@ -157,6 +160,7 @@ export function extractReferencedProjects(
 
   const sources: string[] = [];
   if (bot?.name) sources.push(bot.name);
+  if (bot?.description) sources.push(bot.description);
   if (bot?.instructions) sources.push(bot.instructions);
   for (const msg of messages) {
     for (const block of msg.blocks) {
