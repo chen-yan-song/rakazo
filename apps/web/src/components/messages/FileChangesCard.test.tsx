@@ -207,4 +207,76 @@ describe("ChangesReviewPanel", () => {
     );
     expect(html).toContain('data-testid="diff-split-table"');
   });
+
+  it("shows project, branch, and independent commit button even in All scope", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          repos: [
+            {
+              name: "hobbit-manager-intl",
+              path: "/Users/test/Documents/pro/manager/hobbit-manager-intl",
+              branch: "ua2r",
+              ahead: 1,
+              files: [
+                { path: "src/a.js", additions: 5, deletions: 10, diff: SAMPLE_DIFF },
+              ],
+            },
+            {
+              name: "falcon-intl",
+              path: "/Users/test/Documents/pro/falcon-intl",
+              branch: "main",
+              ahead: 0,
+              files: [],
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      flushSync(() =>
+        root.render(
+          <ChangesReviewPanel
+            turns={[
+              {
+                messageId: "m-1",
+                createdAt: "2026-12-29T09:00:00Z",
+                files: [{ path: "src/a.js", additions: 5, deletions: 10, diff: SAMPLE_DIFF }],
+              },
+            ]}
+            projects={["hobbit-manager-intl", "falcon-intl"]}
+            onClose={() => {}}
+          />,
+        ),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      flushSync(() => {});
+
+      const rows = [...container.querySelectorAll('[data-testid="diff-project-row"]')];
+      expect(rows).toHaveLength(2);
+      expect(rows[0]?.textContent).toContain("hobbit-manager-intl");
+      expect(rows[0]?.textContent).toContain("ua2r");
+      expect(rows[0]?.querySelector('[data-testid="diff-project-commit-btn"]')).not.toBeNull();
+      expect(rows[0]?.querySelector('[data-testid="diff-project-push-btn"]')?.textContent).toContain(
+        "推送 1",
+      );
+      expect(rows[1]?.textContent).toContain("falcon-intl");
+      expect(rows[1]?.textContent).toContain("main");
+      expect(rows[1]?.querySelector('[data-testid="diff-project-commit-btn"]')).toBeNull();
+
+      // 在「全部」视图下点击该项目的提交按钮，直接弹出锁定该仓库的提交框。
+      flushSync(() => {
+        rows[0]?.querySelector<HTMLButtonElement>('[data-testid="diff-project-commit-btn"]')?.click();
+      });
+      const commitBar = container.querySelector('[data-testid="diff-commit-bar"]');
+      expect(commitBar?.textContent).toContain("hobbit-manager-intl");
+      expect(commitBar?.textContent).toContain("ua2r");
+    } finally {
+      fetchSpy.mockRestore();
+      root.unmount();
+    }
+  });
 });

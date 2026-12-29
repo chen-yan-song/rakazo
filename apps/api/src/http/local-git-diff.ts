@@ -34,6 +34,8 @@ export type LocalGitRepoChanges = {
   name: string;
   path: string;
   branch: string;
+  /** 本地领先远端跟踪分支的提交数；无 upstream 或查询失败时为 null。 */
+  ahead: number | null;
   files: Array<{ path: string; additions: number; deletions: number; diff: string }>;
 };
 
@@ -119,39 +121,63 @@ function readBranchFast(repoPath: string): string {
   }
 }
 
+/** 查询当前分支领先 upstream 的未推送提交数；未设置 upstream 时返回 null。 */
+async function readAheadCount(repoPath: string): Promise<number | null> {
+  try {
+    const { stdout } = await execFileAsync(
+      "git",
+      ["-C", repoPath, "rev-list", "--count", "@{u}..HEAD"],
+      { timeout: 2_000, maxBuffer: 64 * 1024 },
+    );
+    const parsed = Number.parseInt(stdout.trim(), 10);
+    return Number.isFinite(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 两步实时读取单仓库未提交 Diff（零缓存、防止大仓库爆 maxBuffer）：
- * 1. 先用 `git diff --name-only` 毫秒级拿到改动文件名列表；
- * 2. 若有改动，过滤 lockfile 后最多取前 20 个文件精确执行 `git diff -- <files...>`。
+ * 1. 并行执行 `git diff --name-only` 与 `rev-list --count @{u}..HEAD`；
+ * 2. 若有改动，过滤 lockfile 后最多取前 20 个文件精确执行 `git diff -- <files...>`；
+ * 3. 即使工作区干净，也返回项目名、分支和领先提交数，便于面板始终展示项目与分支状态。
  */
 async function readRepoChanges(repoPath: string): Promise<{
   repo: LocalGitRepoChanges | null;
   ms: number;
 }> {
   const started = Date.now();
+  const branch = readBranchFast(repoPath);
+  const name = path.basename(repoPath);
   try {
-    const { stdout: namesOut } = await execFileAsync(
-      "git",
-      [
-        "-C",
-        repoPath,
-        "diff",
-        "--name-only",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--ignore-submodules=dirty",
-        "--diff-filter=ACDMR",
-        "HEAD",
-      ],
-      { timeout: 3_000, maxBuffer: 512 * 1024 },
-    );
+    const [{ stdout: namesOut }, ahead] = await Promise.all([
+      execFileAsync(
+        "git",
+        [
+          "-C",
+          repoPath,
+          "diff",
+          "--name-only",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--ignore-submodules=dirty",
+          "--diff-filter=ACDMR",
+          "HEAD",
+        ],
+        { timeout: 3_000, maxBuffer: 512 * 1024 },
+      ),
+      readAheadCount(repoPath),
+    ]);
     const changedNames = namesOut
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line.length > 0 && !IGNORED_LOCKFILE_RE.test(line))
       .slice(0, MAX_FILES_PER_REPO);
     if (changedNames.length === 0) {
-      return { repo: null, ms: Date.now() - started };
+      return {
+        repo: { name, path: repoPath, branch, ahead, files: [] },
+        ms: Date.now() - started,
+      };
     }
     const { stdout: diffOut } = await execFileAsync(
       "git",
@@ -170,20 +196,21 @@ async function readRepoChanges(repoPath: string): Promise<{
       { timeout: 3_000, maxBuffer: 2 * 1024 * 1024 },
     );
     const files = parseGitDiffToFileChanges(diffOut);
-    if (files.length === 0) {
-      return { repo: null, ms: Date.now() - started };
-    }
     return {
       repo: {
-        name: path.basename(repoPath),
+        name,
         path: repoPath,
-        branch: readBranchFast(repoPath),
+        branch,
+        ahead,
         files,
       },
       ms: Date.now() - started,
     };
   } catch {
-    return { repo: null, ms: Date.now() - started };
+    return {
+      repo: { name, path: repoPath, branch, ahead: null, files: [] },
+      ms: Date.now() - started,
+    };
   }
 }
 
@@ -250,7 +277,12 @@ export function mountLocalGitDiffRoute(
     const settled = await mapWithConcurrency(targetPaths, DIFF_CONCURRENCY, readRepoChanges);
     const repos = settled
       .map((item) => item.repo)
-      .filter((item): item is LocalGitRepoChanges => item !== null);
+      .filter((item): item is LocalGitRepoChanges => item !== null)
+      .sort((a, b) => {
+        const score = (repo: LocalGitRepoChanges) =>
+          repo.files.length > 0 ? 0 : (repo.ahead ?? 0) > 0 ? 1 : 2;
+        return score(a) - score(b) || a.name.localeCompare(b.name);
+      });
     getLogger().info("local_git_diff.timing", {
       authMs,
       resolveMs,

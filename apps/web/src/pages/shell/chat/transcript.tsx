@@ -795,7 +795,7 @@ export const Transcript = memo(function Transcript({
               following.current = false;
             }
           }}
-          className={`rk-scroll isolate flex min-h-0 flex-1 flex-col gap-2 overflow-x-hidden overflow-y-auto scroll-pt-(--chat-top-clearance) scroll-pb-7 pt-(--chat-top-clearance) pb-12 md:pb-13 ${TRANSCRIPT_CONTENT_PADDING}`}
+          className={`rk-scroll isolate flex min-h-0 flex-1 flex-col gap-2 overflow-x-hidden overflow-y-auto scroll-pt-(--chat-top-clearance) scroll-pb-[clamp(5.5rem,12vh,9rem)] pt-(--chat-top-clearance) pb-[clamp(5.5rem,12vh,9rem)] ${TRANSCRIPT_CONTENT_PADDING}`}
           style={
             userBubble
               ? ({
