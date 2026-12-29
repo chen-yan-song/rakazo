@@ -27,6 +27,8 @@ const MAX_PROJECTS = 12;
 const MAX_FILES_PER_REPO = 20;
 const DIFF_CONCURRENCY = 6;
 const SAFE_PROJECT_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,80}$/;
+const SAFE_BRANCH_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,120}$/;
+const NO_UPSTREAM_RE = /no upstream branch|没有对应的上游分支/i;
 const IGNORED_LOCKFILE_RE =
   /(?:^|\/)(?:package[-.]lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/i;
 
@@ -34,8 +36,12 @@ export type LocalGitRepoChanges = {
   name: string;
   path: string;
   branch: string;
+  /** 当前绑定的上游分支（如 origin/main）；未绑定时为 null。 */
+  upstream: string | null;
   /** 本地领先远端跟踪分支的提交数；无 upstream 或查询失败时为 null。 */
   ahead: number | null;
+  /** 仅在 upstream 为 null 时返回的候选远端分支列表（不含 origin/ 前缀，最近匹配的排最前）。 */
+  remoteBranches?: string[];
   files: Array<{ path: string; additions: number; deletions: number; diff: string }>;
 };
 
@@ -121,26 +127,134 @@ function readBranchFast(repoPath: string): string {
   }
 }
 
-/** 查询当前分支领先 upstream 的未推送提交数；未设置 upstream 时返回 null。 */
-async function readAheadCount(repoPath: string): Promise<number | null> {
+function normalizeTargetBranch(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim().replace(/^refs\/heads\//, "").replace(/^origin\//, "");
+  if (!cleaned || cleaned.includes("..") || cleaned.includes("//") || cleaned.endsWith("/")) {
+    return null;
+  }
+  return SAFE_BRANCH_NAME_RE.test(cleaned) ? cleaned : null;
+}
+
+/** 仅在未绑定 upstream 时读取远端候选分支，优先把指向当前/上一提交的分支放最前。 */
+async function readRemoteBranches(repoPath: string): Promise<string[]> {
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const addRef = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed === "origin" || trimmed === "origin/HEAD") return;
+    const short = trimmed.replace(/^origin\//, "");
+    if (!short || short === "HEAD" || seen.has(short)) return;
+    seen.add(short);
+    ordered.push(short);
+  };
   try {
-    const { stdout } = await execFileAsync(
+    const { stdout: near } = await execFileAsync(
+      "git",
+      ["-C", repoPath, "for-each-ref", "--format=%(refname:short)", "--points-at", "HEAD~1", "refs/remotes/origin"],
+      { timeout: 2_000, maxBuffer: 64 * 1024 },
+    );
+    for (const line of near.split("\n")) addRef(line);
+  } catch {
+    /* HEAD~1 可能不存在，忽略 */
+  }
+  try {
+    const { stdout: recent } = await execFileAsync(
+      "git",
+      [
+        "-C",
+        repoPath,
+        "for-each-ref",
+        "--sort=-committerdate",
+        "--count=30",
+        "--format=%(refname:short)",
+        "refs/remotes/origin",
+      ],
+      { timeout: 2_000, maxBuffer: 128 * 1024 },
+    );
+    for (const line of recent.split("\n")) addRef(line);
+  } catch {
+    /* 无远端分支时返回空列表 */
+  }
+  return ordered;
+}
+
+/** 查询当前分支的上游跟踪名与领先提交数；未绑定 upstream 时返回 upstream: null 与候选远端分支。 */
+async function readUpstreamInfo(repoPath: string): Promise<{
+  upstream: string | null;
+  ahead: number | null;
+  remoteBranches?: string[];
+}> {
+  try {
+    const { stdout: upstreamOut } = await execFileAsync(
+      "git",
+      ["-C", repoPath, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+      { timeout: 2_000, maxBuffer: 64 * 1024 },
+    );
+    const upstream = upstreamOut.trim() || null;
+    if (!upstream) {
+      return { upstream: null, ahead: null, remoteBranches: await readRemoteBranches(repoPath) };
+    }
+    const { stdout: countOut } = await execFileAsync(
       "git",
       ["-C", repoPath, "rev-list", "--count", "@{u}..HEAD"],
       { timeout: 2_000, maxBuffer: 64 * 1024 },
     );
-    const parsed = Number.parseInt(stdout.trim(), 10);
-    return Number.isFinite(parsed) ? parsed : null;
+    const parsed = Number.parseInt(countOut.trim(), 10);
+    return { upstream, ahead: Number.isFinite(parsed) ? parsed : null };
   } catch {
-    return null;
+    return { upstream: null, ahead: null, remoteBranches: await readRemoteBranches(repoPath) };
+  }
+}
+
+async function runSafePush(
+  repoPath: string,
+  targetBranch: string | null,
+): Promise<
+  | { ok: true; output: string; upstream?: string }
+  | { ok: false; error: string; needsUpstream?: boolean; branch?: string; remoteBranches?: string[] }
+> {
+  const localBranch = readBranchFast(repoPath);
+  const args = targetBranch
+    ? [
+        "-C",
+        repoPath,
+        "push",
+        "--set-upstream",
+        "origin",
+        `${localBranch}:refs/heads/${targetBranch}`,
+      ]
+    : ["-C", repoPath, "push"];
+  try {
+    const { stdout, stderr } = await execFileAsync("git", args, { timeout: 60_000 });
+    return {
+      ok: true,
+      output: (stdout || stderr || "").trim(),
+      ...(targetBranch ? { upstream: `origin/${targetBranch}` } : {}),
+    };
+  } catch (error) {
+    const detail =
+      error && typeof error === "object" && "stderr" in error
+        ? String((error as { stderr?: unknown }).stderr || "").trim()
+        : "";
+    const message = detail || (error instanceof Error ? error.message : "推送失败");
+    if (!targetBranch && NO_UPSTREAM_RE.test(message)) {
+      return {
+        ok: false,
+        error: message,
+        needsUpstream: true,
+        branch: localBranch,
+        remoteBranches: await readRemoteBranches(repoPath),
+      };
+    }
+    return { ok: false, error: message };
   }
 }
 
 /**
  * 两步实时读取单仓库未提交 Diff（零缓存、防止大仓库爆 maxBuffer）：
- * 1. 并行执行 `git diff --name-only` 与 `rev-list --count @{u}..HEAD`；
- * 2. 若有改动，过滤 lockfile 后最多取前 20 个文件精确执行 `git diff -- <files...>`；
- * 3. 即使工作区干净，也返回项目名、分支和领先提交数，便于面板始终展示项目与分支状态。
+ * 1. 并行执行 `git diff --name-only` 与上游跟踪信息读取；
+ * 2. 若有改动，过滤 lockfile 后最多取前 20 个文件精确执行 `git diff -- <files...>`。
  */
 async function readRepoChanges(repoPath: string): Promise<{
   repo: LocalGitRepoChanges | null;
@@ -150,7 +264,7 @@ async function readRepoChanges(repoPath: string): Promise<{
   const branch = readBranchFast(repoPath);
   const name = path.basename(repoPath);
   try {
-    const [{ stdout: namesOut }, ahead] = await Promise.all([
+    const [{ stdout: namesOut }, upstreamInfo] = await Promise.all([
       execFileAsync(
         "git",
         [
@@ -166,7 +280,7 @@ async function readRepoChanges(repoPath: string): Promise<{
         ],
         { timeout: 3_000, maxBuffer: 512 * 1024 },
       ),
-      readAheadCount(repoPath),
+      readUpstreamInfo(repoPath),
     ]);
     const changedNames = namesOut
       .split("\n")
@@ -174,10 +288,7 @@ async function readRepoChanges(repoPath: string): Promise<{
       .filter((line) => line.length > 0 && !IGNORED_LOCKFILE_RE.test(line))
       .slice(0, MAX_FILES_PER_REPO);
     if (changedNames.length === 0) {
-      return {
-        repo: { name, path: repoPath, branch, ahead, files: [] },
-        ms: Date.now() - started,
-      };
+      return { repo: null, ms: Date.now() - started };
     }
     const { stdout: diffOut } = await execFileAsync(
       "git",
@@ -196,21 +307,23 @@ async function readRepoChanges(repoPath: string): Promise<{
       { timeout: 3_000, maxBuffer: 2 * 1024 * 1024 },
     );
     const files = parseGitDiffToFileChanges(diffOut);
+    if (files.length === 0) {
+      return { repo: null, ms: Date.now() - started };
+    }
     return {
       repo: {
         name,
         path: repoPath,
         branch,
-        ahead,
+        upstream: upstreamInfo.upstream,
+        ahead: upstreamInfo.ahead,
+        ...(upstreamInfo.remoteBranches ? { remoteBranches: upstreamInfo.remoteBranches } : {}),
         files,
       },
       ms: Date.now() - started,
     };
   } catch {
-    return {
-      repo: { name, path: repoPath, branch, ahead: null, files: [] },
-      ms: Date.now() - started,
-    };
+    return { repo: null, ms: Date.now() - started };
   }
 }
 
@@ -305,12 +418,14 @@ export function mountLocalGitDiffRoute(
     let message = "";
     let files: string[] = [];
     let push = false;
+    let targetBranch: string | null = null;
     try {
       const body = (await c.req.json()) as {
         repoPath?: unknown;
         message?: unknown;
         files?: unknown;
         push?: unknown;
+        targetBranch?: unknown;
       };
       if (typeof body?.repoPath === "string") repoPath = body.repoPath.trim();
       if (typeof body?.message === "string") message = body.message.trim();
@@ -325,6 +440,10 @@ export function mountLocalGitDiffRoute(
           .slice(0, MAX_FILES_PER_REPO);
       }
       push = body?.push === true;
+      if (body?.targetBranch !== undefined && body?.targetBranch !== null && body?.targetBranch !== "") {
+        targetBranch = normalizeTargetBranch(body.targetBranch);
+        if (!targetBranch) return c.json({ error: "目标远端分支名格式无效" }, 400);
+      }
     } catch {
       return c.json({ error: "请求体格式无效" }, 400);
     }
@@ -381,34 +500,42 @@ export function mountLocalGitDiffRoute(
       return c.json({ ok: true, hash, message, pushed: false });
     }
 
-    try {
-      await execFileAsync("git", ["-C", normalizedRepo, "push"], { timeout: 60_000 });
-      return c.json({ ok: true, hash, message, pushed: true });
-    } catch (error) {
-      const detail =
-        error && typeof error === "object" && "stderr" in error
-          ? String((error as { stderr?: unknown }).stderr || "").trim()
-          : "";
-      const fallback = error instanceof Error ? error.message : "推送失败";
+    const pushResult = await runSafePush(normalizedRepo, targetBranch);
+    if (pushResult.ok) {
       return c.json({
         ok: true,
         hash,
         message,
-        pushed: false,
-        pushError: detail || fallback,
+        pushed: true,
+        ...(pushResult.upstream ? { upstream: pushResult.upstream } : {}),
       });
     }
+    return c.json({
+      ok: true,
+      hash,
+      message,
+      pushed: false,
+      pushError: pushResult.error,
+      ...(pushResult.needsUpstream ? { needsUpstream: true } : {}),
+      ...(pushResult.branch ? { branch: pushResult.branch } : {}),
+      ...(pushResult.remoteBranches ? { remoteBranches: pushResult.remoteBranches } : {}),
+    });
   });
 
-  // 独立推送接口：用于直接推送已提交但尚未推送到远端的本地提交（绝不强推）。
+  // 独立推送接口：用于直接推送已提交但尚未推送到远端的本地提交（可选绑定目标远端分支，绝不强推）。
   app.post("/api/local-git-push", async (c) => {
     const actor = await sessionActor(c.req.raw);
     if (!actor) return c.json({ error: "请先登录" }, 401);
 
     let repoPath = "";
+    let targetBranch: string | null = null;
     try {
-      const body = (await c.req.json()) as { repoPath?: unknown };
+      const body = (await c.req.json()) as { repoPath?: unknown; targetBranch?: unknown };
       if (typeof body?.repoPath === "string") repoPath = body.repoPath.trim();
+      if (body?.targetBranch !== undefined && body?.targetBranch !== null && body?.targetBranch !== "") {
+        targetBranch = normalizeTargetBranch(body.targetBranch);
+        if (!targetBranch) return c.json({ error: "目标远端分支名格式无效" }, 400);
+      }
     } catch {
       return c.json({ error: "请求体格式无效" }, 400);
     }
@@ -420,18 +547,22 @@ export function mountLocalGitDiffRoute(
     if (!isInsideRoot(normalizedRepo, scanRoot) || !isGitRepoDir(normalizedRepo)) {
       return c.json({ error: "目标目录不是允许推送的 Git 仓库" }, 403);
     }
-    try {
-      const { stdout, stderr } = await execFileAsync("git", ["-C", normalizedRepo, "push"], {
-        timeout: 60_000,
+    const pushResult = await runSafePush(normalizedRepo, targetBranch);
+    if (pushResult.ok) {
+      return c.json({
+        ok: true,
+        output: pushResult.output,
+        ...(pushResult.upstream ? { upstream: pushResult.upstream } : {}),
       });
-      return c.json({ ok: true, output: (stdout || stderr || "").trim() });
-    } catch (error) {
-      const detail =
-        error && typeof error === "object" && "stderr" in error
-          ? String((error as { stderr?: unknown }).stderr || "").trim()
-          : "";
-      const fallback = error instanceof Error ? error.message : "推送失败";
-      return c.json({ error: detail || fallback }, 500);
     }
+    return c.json(
+      {
+        error: pushResult.error,
+        ...(pushResult.needsUpstream ? { needsUpstream: true } : {}),
+        ...(pushResult.branch ? { branch: pushResult.branch } : {}),
+        ...(pushResult.remoteBranches ? { remoteBranches: pushResult.remoteBranches } : {}),
+      },
+      pushResult.needsUpstream ? 409 : 500,
+    );
   });
 }

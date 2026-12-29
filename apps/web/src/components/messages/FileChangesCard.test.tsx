@@ -208,7 +208,7 @@ describe("ChangesReviewPanel", () => {
     expect(html).toContain('data-testid="diff-split-table"');
   });
 
-  it("shows project, branch, and independent commit button even in All scope", async () => {
+  it("defaults to grouped local repos view with per-project commit-and-push action", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -220,6 +220,15 @@ describe("ChangesReviewPanel", () => {
               ahead: 1,
               files: [
                 { path: "src/a.js", additions: 5, deletions: 10, diff: SAMPLE_DIFF },
+              ],
+            },
+            {
+              name: "hobbit-omnicenter",
+              path: "/Users/test/Documents/pro/hobbit-omnicenter",
+              branch: "feature_ua2",
+              ahead: 0,
+              files: [
+                { path: "src/main.js", additions: 11, deletions: 2, diff: SAMPLE_DIFF },
               ],
             },
             {
@@ -247,7 +256,7 @@ describe("ChangesReviewPanel", () => {
                 files: [{ path: "src/a.js", additions: 5, deletions: 10, diff: SAMPLE_DIFF }],
               },
             ]}
-            projects={["hobbit-manager-intl", "falcon-intl"]}
+            projects={["hobbit-manager-intl", "hobbit-omnicenter", "falcon-intl"]}
             onClose={() => {}}
           />,
         ),
@@ -255,25 +264,126 @@ describe("ChangesReviewPanel", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       flushSync(() => {});
 
-      const rows = [...container.querySelectorAll('[data-testid="diff-project-row"]')];
-      expect(rows).toHaveLength(2);
-      expect(rows[0]?.textContent).toContain("hobbit-manager-intl");
-      expect(rows[0]?.textContent).toContain("ua2r");
-      expect(rows[0]?.querySelector('[data-testid="diff-project-commit-btn"]')).not.toBeNull();
-      expect(rows[0]?.querySelector('[data-testid="diff-project-push-btn"]')?.textContent).toContain(
-        "推送 1",
+      const groups = [...container.querySelectorAll('[data-testid="diff-project-group"]')];
+      // 仅展示有改动的 2 个项目分组，各自紧贴自己的 diff 文件；无改动的 falcon-intl 不列出来。
+      expect(groups).toHaveLength(2);
+      expect(groups[0]?.textContent).toContain("hobbit-manager-intl");
+      expect(groups[0]?.textContent).toContain("ua2r");
+      expect(groups[0]?.textContent).toContain("a.js");
+      expect(groups[1]?.textContent).toContain("hobbit-omnicenter");
+      expect(groups[1]?.textContent).toContain("main.js");
+      expect(container.textContent).not.toContain("falcon-intl");
+      // 顶部汇总所有项目行数（+5+11=+16，-10-2=-12）
+      expect(container.textContent).toContain("+16");
+      expect(container.textContent).toContain("-12");
+      // 每个项目都有统一的「提交并推送」按钮，不再提供「仅提交」。
+      expect(groups[0]?.querySelector('[data-testid="diff-project-push-btn"]')?.textContent).toContain(
+        "提交并推送",
       );
-      expect(rows[1]?.textContent).toContain("falcon-intl");
-      expect(rows[1]?.textContent).toContain("main");
-      expect(rows[1]?.querySelector('[data-testid="diff-project-commit-btn"]')).toBeNull();
+      expect(groups[1]?.querySelector('[data-testid="diff-project-push-btn"]')?.textContent).toContain(
+        "提交并推送",
+      );
 
-      // 在「全部」视图下点击该项目的提交按钮，直接弹出锁定该仓库的提交框。
+      // 点击第二个项目的「提交并推送」，输入框就地展开在该项目分组内。
       flushSync(() => {
-        rows[0]?.querySelector<HTMLButtonElement>('[data-testid="diff-project-commit-btn"]')?.click();
+        groups[1]?.querySelector<HTMLButtonElement>('[data-testid="diff-project-push-btn"]')?.click();
       });
-      const commitBar = container.querySelector('[data-testid="diff-commit-bar"]');
-      expect(commitBar?.textContent).toContain("hobbit-manager-intl");
-      expect(commitBar?.textContent).toContain("ua2r");
+      const commitBar = groups[1]?.querySelector('[data-testid="diff-commit-bar"]');
+      expect(commitBar).not.toBeNull();
+      expect(commitBar?.textContent).toContain("feature_ua2");
+      expect(commitBar?.querySelector('[data-testid="diff-commit-submit-btn"]')).toBeNull();
+      expect(commitBar?.querySelector('[data-testid="diff-commit-push-btn"]')?.textContent).toContain(
+        "确认推送",
+      );
+    } finally {
+      fetchSpy.mockRestore();
+      root.unmount();
+    }
+  });
+
+  it("shows remote target branch picker when local branch has no upstream", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          repos: [
+            {
+              name: "hobbit-manager-intl",
+              path: "/Users/test/Documents/pro/manager/hobbit-manager-intl",
+              branch: "ua2r",
+              upstream: null,
+              ahead: null,
+              remoteBranches: ["feature_20261210_sa_ua2_ai_report", "master"],
+              files: [{ path: "src/a.js", additions: 2, deletions: 1, diff: SAMPLE_DIFF }],
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      flushSync(() =>
+        root.render(
+          <ChangesReviewPanel
+            turns={[]}
+            projects={["hobbit-manager-intl"]}
+            onClose={() => {}}
+          />,
+        ),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      flushSync(() => {});
+
+      expect(container.textContent).toContain("未绑定远端");
+      flushSync(() => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="diff-project-push-btn"]')
+          ?.click();
+      });
+      const select = container.querySelector<HTMLSelectElement>(
+        '[data-testid="diff-target-branch-select"]',
+      );
+      expect(select).not.toBeNull();
+      expect(select?.value).toBe("feature_20261210_sa_ua2_ai_report");
+
+      fetchSpy.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ok: true,
+            hash: "abc1234",
+            message: "chore: 更新 a.js",
+            pushed: true,
+            upstream: "origin/feature_20261210_sa_ua2_ai_report",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify({ repos: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      flushSync(() => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="diff-commit-push-btn"]')
+          ?.click();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      flushSync(() => {});
+
+      const commitCall = fetchSpy.mock.calls.find(([url]) => url === "/api/local-git-commit");
+      expect(commitCall).toBeDefined();
+      const body = JSON.parse(String(commitCall?.[1]?.body ?? "{}")) as {
+        targetBranch?: string;
+        push?: boolean;
+      };
+      expect(body.targetBranch).toBe("feature_20261210_sa_ua2_ai_report");
+      expect(body.push).toBe(true);
+      expect(container.querySelector('[data-testid="diff-commit-notice"]')?.textContent).toContain(
+        "origin/feature_20261210_sa_ua2_ai_report",
+      );
     } finally {
       fetchSpy.mockRestore();
       root.unmount();
