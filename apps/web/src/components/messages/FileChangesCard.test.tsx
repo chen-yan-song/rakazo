@@ -420,6 +420,8 @@ describe("ChangesReviewPanel", () => {
 
       expect(container.querySelector('[data-testid="diff-local-empty"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="diff-review-file"]')).toBeNull();
+      expect(container.textContent).not.toContain("All");
+      expect(container.textContent).not.toContain("查看对话历史快照");
     } finally {
       fetchSpy.mockRestore();
       root.unmount();

@@ -446,12 +446,12 @@ export function ChangesReviewPanel({
   onClose: () => void;
 }) {
   const { t } = useLingui();
-  const initialScope = activeMessageId
+  const initialScope: "turn" | "local" = activeMessageId
     ? "turn"
     : projects.length > 0
       ? "local"
-      : "all";
-  const [scope, setScope] = useState<"turn" | "all" | "local">(initialScope);
+      : "turn";
+  const [scope, setScope] = useState<"turn" | "local">(initialScope);
   const [layout, setLayout] = useState<"split" | "unified">("split");
   const [splitRatio, setSplitRatio] = useState<number>(readSplitRatio);
   const [localRepos, setLocalRepos] = useState<LocalGitRepoChanges[]>([]);
@@ -521,7 +521,7 @@ export function ChangesReviewPanel({
   useEffect(() => {
     if (activeMessageId) setScope("turn");
     else if (projectsKey) setScope("local");
-    else setScope("all");
+    else setScope("turn");
   }, [activeMessageId, projectsKey]);
 
   // 只要对话涉及本地项目：打开面板、Bot 产出新改动时均实时拉取（不再静默回退到历史快照，避免展示旧 diff）。
@@ -747,19 +747,6 @@ export function ChangesReviewPanel({
               <Trans>By turn</Trans>
             </button>
           ) : null}
-          {turns.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => setScope("all")}
-              className={`cursor-pointer rounded-md px-2 py-0.5 transition-colors ${
-                scope === "all"
-                  ? "bg-background font-medium text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Trans>All</Trans>
-            </button>
-          ) : null}
           {projects.length > 0 ? (
             <button
               type="button"
@@ -929,19 +916,9 @@ export function ChangesReviewPanel({
         ) : changedRepos.length === 0 ? (
           <div
             data-testid="diff-local-empty"
-            className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border/70 p-6 text-center text-body-sm text-muted-foreground"
+            className="rounded-xl border border-dashed border-border/70 p-6 text-center text-body-sm text-muted-foreground"
           >
-            <div>当前没有待提交的本地改动（lockfile 已自动忽略）。</div>
-            {turns.length > 0 ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-7 px-2.5 text-[12px]"
-                onClick={() => setScope("all")}
-              >
-                查看对话历史快照
-              </Button>
-            ) : null}
+            当前没有待提交的本地改动（lockfile 已自动忽略）。
           </div>
         ) : (
           <div className="space-y-4 pb-4">
