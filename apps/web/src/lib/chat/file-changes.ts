@@ -72,6 +72,13 @@ function splitPatchByFile(text: string): FileChangeItem[] {
 }
 
 const FENCED_DIFF_RE = /```(?:diff|patch)?\s*\n([\s\S]*?)```/gi;
+const IGNORED_LOCKFILE_RE =
+  /(?:^|\/)(?:package[-.]lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/i;
+
+/** 过滤 lockfile（无论改动大小），避免在变更卡片与审查面板里出现噪声文件。 */
+function isReviewableFile(file: FileChangeItem): boolean {
+  return !IGNORED_LOCKFILE_RE.test(file.path.replace(/\\/g, "/"));
+}
 
 /**
  * 从单条消息中提取文件变更汇总：
@@ -87,7 +94,7 @@ export function extractMessageFileChanges(
       explicit.push(...block.files);
     }
   }
-  if (explicit.length > 0) return explicit;
+  if (explicit.length > 0) return explicit.filter(isReviewableFile);
 
   const fromText: FileChangeItem[] = [];
   for (const block of message.blocks) {
@@ -102,7 +109,7 @@ export function extractMessageFileChanges(
       match = FENCED_DIFF_RE.exec(block.text);
     }
   }
-  return fromText;
+  return fromText.filter(isReviewableFile);
 }
 
 /** 收集整个对话中所有带文件变更的消息条目（最新的在后）。 */

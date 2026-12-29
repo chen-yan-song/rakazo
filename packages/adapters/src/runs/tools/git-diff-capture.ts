@@ -10,7 +10,8 @@ const MAX_TOTAL_DIFF_CHARS = 120_000;
 const MAX_SINGLE_DIFF_CHARS = 40_000;
 const MAX_REPO_CANDIDATES = 3;
 
-const IGNORED_LOCKFILE_RE = /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/i;
+const IGNORED_LOCKFILE_RE =
+  /(?:^|\/)(?:package[-.]lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/i;
 
 /** 判断命令是否几乎确定是只读查询，避免每次执行 `ls` / `df` / `cat` 都额外探测 git diff。 */
 export function commandMightModifyFiles(command: string): boolean {
@@ -80,8 +81,8 @@ export function parseGitDiffToFileChanges(diffOutput: string): CapturedFileChang
     if (/^Binary files |^GIT binary patch/m.test(rawSection)) continue;
     const filePath = parseSectionPath(rawSection);
     if (!filePath) continue;
-    // 跳过巨型无关锁文件，避免污染审查列表与消息体积。
-    if (IGNORED_LOCKFILE_RE.test(filePath) && rawSection.length > 8_000) continue;
+    // 统一忽略 lockfile（无论改动大小），避免噪声干扰代码审查。
+    if (IGNORED_LOCKFILE_RE.test(filePath)) continue;
 
     let additions = 0;
     let deletions = 0;

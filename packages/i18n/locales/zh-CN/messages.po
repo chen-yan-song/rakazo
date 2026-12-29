@@ -19935,6 +19935,10 @@ msgid "No file changes to review yet."
 msgstr "暂无可审查的文件变更。"
 
 #: apps/web/src/pages/shell/changes/ChangesReviewPanel.tsx
+msgid "Commit"
+msgstr "提交"
+
+#: apps/web/src/pages/shell/changes/ChangesReviewPanel.tsx
 msgid "Failed to load local git changes."
 msgstr "读取本地 Git 变更失败。"
 

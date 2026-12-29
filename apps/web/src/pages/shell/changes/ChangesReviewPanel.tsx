@@ -1,6 +1,6 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Button } from "@rakazo/ui-web";
-import { ChevronDown, FileDiff, RefreshCw, X } from "lucide-react";
+import { ChevronDown, FileDiff, GitCommitHorizontal, RefreshCw, Upload, X } from "lucide-react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileTypeBadge } from "../../../components/messages/FileTypeIcon";
@@ -178,7 +178,11 @@ function SplitCell({ side, divider }: { side: SplitSide; divider?: boolean }) {
           divider ? "border-e border-border/60" : ""
         }`}
       >
-        <div className={`overflow-x-auto ${textColor}`}>{isEmpty ? " " : side.text || " "}</div>
+        <div
+          className={`overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${textColor}`}
+        >
+          {isEmpty ? " " : side.text || " "}
+        </div>
       </td>
     </>
   );
@@ -442,6 +446,13 @@ export function ChangesReviewPanel({
   const [selectedRepoPath, setSelectedRepoPath] = useState<string>("");
   const [localLoading, setLocalLoading] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [commitOpen, setCommitOpen] = useState(false);
+  const [commitMessage, setCommitMessage] = useState("");
+  const [committing, setCommitting] = useState(false);
+  const [pushing, setPushing] = useState(false);
+  const [commitNotice, setCommitNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(
+    null,
+  );
   const loadedLocalOnce = useRef(false);
 
   const loadLocalRepos = useCallback(async () => {
@@ -512,6 +523,109 @@ export function ChangesReviewPanel({
   }, [activeLocalRepo, activeMessageId, scope, turns]);
 
   const totals = useMemo(() => sumFileChanges(files), [files]);
+
+  function buildDefaultCommitMessage(targetFiles: readonly FileChangeItem[]): string {
+    const first = targetFiles[0] ? splitFilePath(targetFiles[0].path).fileName : "";
+    if (!first) return "chore: 提交本地修改";
+    if (targetFiles.length === 1) return `chore: 更新 ${first}`;
+    return `chore: 更新 ${first} 等 ${targetFiles.length} 个文件`;
+  }
+
+  function openCommitBar() {
+    if (!activeLocalRepo || activeLocalRepo.files.length === 0) return;
+    setCommitNotice(null);
+    setCommitMessage(buildDefaultCommitMessage(activeLocalRepo.files));
+    setCommitOpen(true);
+  }
+
+  async function submitCommit(pushAfter: boolean) {
+    if (!activeLocalRepo || !commitMessage.trim()) return;
+    setCommitting(true);
+    setCommitNotice(null);
+    try {
+      const response = await fetch("/api/local-git-commit", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          repoPath: activeLocalRepo.path,
+          message: commitMessage.trim(),
+          files: activeLocalRepo.files.map((file) => file.path),
+          push: pushAfter,
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        ok?: boolean;
+        hash?: string;
+        message?: string;
+        pushed?: boolean;
+        pushError?: string;
+        error?: string;
+      };
+      if (!response.ok || !data.ok) {
+        setCommitNotice({ tone: "error", text: data.error || `提交失败（HTTP ${response.status}）` });
+        return;
+      }
+      setCommitOpen(false);
+      setCommitMessage("");
+      if (data.pushError) {
+        setCommitNotice({
+          tone: "error",
+          text: `已提交 ${data.hash ?? ""}，但推送失败：${data.pushError}`,
+        });
+      } else if (data.pushed) {
+        setCommitNotice({
+          tone: "ok",
+          text: `已提交并推送 ${data.hash ?? ""}：${data.message ?? ""}`.trim(),
+        });
+      } else {
+        setCommitNotice({
+          tone: "ok",
+          text: `已提交 ${data.hash ?? ""}：${data.message ?? ""}`.trim(),
+        });
+      }
+      await loadLocalRepos();
+    } catch (error) {
+      setCommitNotice({
+        tone: "error",
+        text: error instanceof Error ? error.message : "提交失败",
+      });
+    } finally {
+      setCommitting(false);
+    }
+  }
+
+  async function pushRepo() {
+    if (!activeLocalRepo) return;
+    setPushing(true);
+    setCommitNotice(null);
+    try {
+      const response = await fetch("/api/local-git-push", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ repoPath: activeLocalRepo.path }),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        ok?: boolean;
+        output?: string;
+        error?: string;
+      };
+      if (!response.ok || !data.ok) {
+        setCommitNotice({ tone: "error", text: data.error || `推送失败（HTTP ${response.status}）` });
+        return;
+      }
+      setCommitNotice({
+        tone: "ok",
+        text: `已推送 ${activeLocalRepo.name}（${activeLocalRepo.branch}）到远端`,
+      });
+    } catch (error) {
+      setCommitNotice({
+        tone: "error",
+        text: error instanceof Error ? error.message : "推送失败",
+      });
+    } finally {
+      setPushing(false);
+    }
+  }
 
   return (
     <div data-testid="changes-review-panel" className="flex h-full min-h-0 flex-col gap-3 py-3">
@@ -600,15 +714,45 @@ export function ChangesReviewPanel({
           </button>
         </div>
         {scope === "local" && projects.length > 0 ? (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t`Refresh`}
-            disabled={localLoading}
-            onClick={() => void loadLocalRepos()}
-          >
-            <RefreshCw className={`size-3.5 ${localLoading ? "animate-spin" : ""}`} />
-          </Button>
+          <>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t`Refresh`}
+              disabled={localLoading}
+              onClick={() => void loadLocalRepos()}
+            >
+              <RefreshCw className={`size-3.5 ${localLoading ? "animate-spin" : ""}`} />
+            </Button>
+            {activeLocalRepo && activeLocalRepo.files.length > 0 ? (
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="diff-commit-open-btn"
+                disabled={committing || pushing}
+                onClick={openCommitBar}
+                className="h-7 gap-1 px-2.5 text-[12px] font-medium"
+              >
+                <GitCommitHorizontal className="size-3.5" />
+                <span>
+                  <Trans>Commit</Trans>
+                </span>
+              </Button>
+            ) : null}
+            {activeLocalRepo ? (
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="diff-push-btn"
+                disabled={committing || pushing}
+                onClick={() => void pushRepo()}
+                className="h-7 gap-1 px-2.5 text-[12px] font-medium"
+              >
+                <Upload className="size-3.5" />
+                <span>{pushing ? "推送中…" : "推送"}</span>
+              </Button>
+            ) : null}
+          </>
         ) : null}
         <span className="ms-auto inline-flex shrink-0 items-center gap-1.5 font-mono text-[12px] tabular-nums">
           <span className="text-emerald-400">+{totals.additions}</span>
@@ -623,6 +767,82 @@ export function ChangesReviewPanel({
           <X className="size-4.5" strokeWidth={1.75} />
         </Button>
       </div>
+
+      {commitOpen && activeLocalRepo ? (
+        <div
+          data-testid="diff-commit-bar"
+          className="flex flex-col gap-2 rounded-xl border border-border/70 bg-muted/35 p-2.5"
+        >
+          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <span>
+              提交仓库：<strong className="text-foreground">{activeLocalRepo.name}</strong>（
+              {activeLocalRepo.branch}）· 仅暂存当前列出的 {activeLocalRepo.files.length} 个文件
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              data-testid="diff-commit-input"
+              value={commitMessage}
+              onChange={(event) => setCommitMessage(event.target.value)}
+              onKeyDown={(event) => {
+                if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                  event.preventDefault();
+                  if (!committing && commitMessage.trim()) void submitCommit(true);
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setCommitOpen(false);
+                }
+              }}
+              placeholder="输入简体中文提交说明（如 feat: 优化展示逻辑）"
+              className="h-8 min-w-0 flex-1 rounded-lg border border-border/70 bg-background px-2.5 text-[12px] text-foreground outline-none focus:border-sky-500/70"
+            />
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 px-2.5 text-[12px]"
+              disabled={committing}
+              onClick={() => setCommitOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="diff-commit-submit-btn"
+              className="h-8 px-2.5 text-[12px]"
+              disabled={committing || !commitMessage.trim()}
+              onClick={() => void submitCommit(false)}
+            >
+              {committing ? "提交中…" : "仅提交"}
+            </Button>
+            <Button
+              variant="default"
+              size="sm"
+              data-testid="diff-commit-push-btn"
+              className="h-8 px-3 text-[12px]"
+              disabled={committing || !commitMessage.trim()}
+              onClick={() => void submitCommit(true)}
+            >
+              {committing ? "处理中…" : "提交并推送"}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {commitNotice ? (
+        <div
+          data-testid="diff-commit-notice"
+          className={`rounded-lg border px-3 py-2 text-[12px] ${
+            commitNotice.tone === "ok"
+              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+              : "border-rose-500/40 bg-rose-500/10 text-rose-300"
+          }`}
+        >
+          {commitNotice.text}
+        </div>
+      ) : null}
 
       {scope === "local" && localRepos.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1.5">

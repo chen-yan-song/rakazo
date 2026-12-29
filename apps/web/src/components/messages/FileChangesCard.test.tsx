@@ -48,7 +48,11 @@ describe("extractMessageFileChanges", () => {
       blocks: [
         {
           kind: "file_changes",
-          files: [{ path: "apps/web/src/demo.tsx", additions: 2, deletions: 1, diff: SAMPLE_DIFF }],
+          files: [
+            { path: "apps/web/src/demo.tsx", additions: 2, deletions: 1, diff: SAMPLE_DIFF },
+            { path: "package-lock.json", additions: 3, deletions: 3, diff: SAMPLE_DIFF },
+            { path: "package.lock.json", additions: 1, deletions: 1, diff: SAMPLE_DIFF },
+          ],
         },
       ],
     });

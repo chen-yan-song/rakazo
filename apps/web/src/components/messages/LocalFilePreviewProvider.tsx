@@ -21,6 +21,8 @@ import {
   FolderOpen,
   Maximize2,
   Minimize2,
+  Pencil,
+  Save,
   X,
 } from "lucide-react";
 import type { ReactNode, PointerEvent as ReactPointerEvent } from "react";
@@ -621,6 +623,9 @@ function LocalFileDrawerBody({
   const [loading, setLoading] = useState(true);
   const [statusTip, setStatusTip] = useState<{ tone: "info" | "error"; text: string } | null>(null);
   const [viewMode, setViewMode] = useState<"rendered" | "source">("rendered");
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
   const [imageFit, setImageFit] = useState(true);
   const [copiedPath, copyPath] = useCopyText();
   const [copiedContent, copyContent] = useCopyText();
@@ -629,6 +634,9 @@ function LocalFileDrawerBody({
     let cancelled = false;
     setStatusTip(null);
     setViewMode("rendered");
+    setEditing(false);
+    setDraft("");
+    setSaving(false);
     setImageFit(true);
 
     async function load() {
@@ -738,6 +746,77 @@ function LocalFileDrawerBody({
     }
   }
 
+  const canEdit = Boolean(
+    effectiveSource === "workspace" &&
+      workspace &&
+      preview?.ok &&
+      preview.text !== undefined &&
+      !preview.truncated &&
+      preview.kind !== "directory" &&
+      preview.kind !== "binary" &&
+      preview.kind !== "image" &&
+      preview.kind !== "pdf",
+  );
+  const isDirty = editing && preview?.ok && draft !== (preview.text ?? "");
+
+  function startEditing() {
+    if (!preview?.ok || preview.text === undefined) return;
+    setStatusTip(null);
+    setDraft(preview.text);
+    setEditing(true);
+  }
+
+  function cancelEditing() {
+    setStatusTip(null);
+    setEditing(false);
+    setDraft(preview?.ok ? (preview.text ?? "") : "");
+  }
+
+  async function saveEditing() {
+    if (!workspace || !preview?.ok) return;
+    setSaving(true);
+    setStatusTip(null);
+    try {
+      const targetPath = preview.path || target.path;
+      const response = await fetch("/api/workspace-file/save", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          botId: workspace.botId,
+          path: targetPath,
+          content: draft,
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        size?: number;
+      };
+      if (!response.ok || !data.ok) {
+        setStatusTip({ tone: "error", text: data.error || `保存失败（HTTP ${response.status}）` });
+        return;
+      }
+      setPreview((prev) =>
+        prev && prev.ok
+          ? {
+              ...prev,
+              text: draft,
+              size: data.size ?? new TextEncoder().encode(draft).byteLength,
+            }
+          : prev,
+      );
+      setEditing(false);
+      setStatusTip({ tone: "info", text: "已保存文件修改" });
+    } catch (error) {
+      setStatusTip({
+        tone: "error",
+        text: error instanceof Error ? error.message : "保存文件失败",
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function downloadWorkspaceFile() {
     if (!workspace) return;
     setStatusTip(null);
@@ -788,16 +867,57 @@ function LocalFileDrawerBody({
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
-            {preview?.ok && (preview.kind === "markdown" || preview.kind === "html") ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-7 px-2 text-label"
-                onClick={() => setViewMode((mode) => (mode === "rendered" ? "source" : "rendered"))}
-              >
-                {viewMode === "rendered" ? "源码" : "预览"}
-              </Button>
-            ) : null}
+            {editing ? (
+              <>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-label"
+                  disabled={saving}
+                  onClick={cancelEditing}
+                >
+                  取消
+                </Button>
+                <Button
+                  variant="default"
+                  size="sm"
+                  data-testid="local-file-save-btn"
+                  className="h-7 gap-1 px-2.5 text-label"
+                  disabled={saving || !isDirty}
+                  onClick={() => void saveEditing()}
+                >
+                  <Save size={13} />
+                  {saving ? "保存中…" : "保存"}
+                </Button>
+              </>
+            ) : (
+              <>
+                {canEdit ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    data-testid="local-file-edit-btn"
+                    className="h-7 gap-1 px-2 text-label"
+                    onClick={startEditing}
+                  >
+                    <Pencil size={13} />
+                    编辑
+                  </Button>
+                ) : null}
+                {preview?.ok && (preview.kind === "markdown" || preview.kind === "html") ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-label"
+                    onClick={() =>
+                      setViewMode((mode) => (mode === "rendered" ? "source" : "rendered"))
+                    }
+                  >
+                    {viewMode === "rendered" ? "源码" : "预览"}
+                  </Button>
+                ) : null}
+              </>
+            )}
             {preview?.ok && preview.kind === "image" ? (
               <IconTooltip label={imageFit ? "查看原始大小" : "适应窗口"}>
                 <Button
@@ -915,7 +1035,40 @@ function LocalFileDrawerBody({
       ) : null}
 
       <div className="relative min-h-0 flex-1 overflow-auto">
-        {loading ? (
+        {editing && preview?.ok && preview.text !== undefined ? (
+          <textarea
+            data-testid="local-file-editor"
+            aria-label="编辑文件内容"
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!isDirty) cancelEditing();
+                return;
+              }
+              if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+                event.preventDefault();
+                if (isDirty && !saving) void saveEditing();
+                return;
+              }
+              if (event.key === "Tab") {
+                event.preventDefault();
+                const el = event.currentTarget;
+                const start = el.selectionStart;
+                const end = el.selectionEnd;
+                const next = `${draft.slice(0, start)}  ${draft.slice(end)}`;
+                setDraft(next);
+                requestAnimationFrame(() => {
+                  el.selectionStart = el.selectionEnd = start + 2;
+                });
+              }
+            }}
+            spellCheck={false}
+            className="h-full min-h-[320px] w-full resize-none border-0 bg-background px-5 py-4 font-mono text-[13px] leading-6 text-foreground outline-none"
+          />
+        ) : loading ? (
           <div className="flex h-full items-center justify-center text-muted-foreground">
             <Spinner aria-label="正在加载文件预览…" />
           </div>

@@ -27,7 +27,8 @@ const MAX_PROJECTS = 12;
 const MAX_FILES_PER_REPO = 20;
 const DIFF_CONCURRENCY = 6;
 const SAFE_PROJECT_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,80}$/;
-const IGNORED_LOCKFILE_RE = /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/i;
+const IGNORED_LOCKFILE_RE =
+  /(?:^|\/)(?:package[-.]lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/i;
 
 export type LocalGitRepoChanges = {
   name: string;
@@ -261,5 +262,144 @@ export function mountLocalGitDiffRoute(
       })),
     });
     return c.json({ repos });
+  });
+
+  // 一键提交接口：仅暂存并提交当前审查面板列出的非 lockfile 文件，可选提交后直接推送到远端（绝不强推、不跳过 hooks）。
+  app.post("/api/local-git-commit", async (c) => {
+    const actor = await sessionActor(c.req.raw);
+    if (!actor) return c.json({ error: "请先登录" }, 401);
+
+    let repoPath = "";
+    let message = "";
+    let files: string[] = [];
+    let push = false;
+    try {
+      const body = (await c.req.json()) as {
+        repoPath?: unknown;
+        message?: unknown;
+        files?: unknown;
+        push?: unknown;
+      };
+      if (typeof body?.repoPath === "string") repoPath = body.repoPath.trim();
+      if (typeof body?.message === "string") message = body.message.trim();
+      if (Array.isArray(body?.files)) {
+        files = body.files
+          .filter(
+            (item): item is string =>
+              typeof item === "string" &&
+              item.trim().length > 0 &&
+              !IGNORED_LOCKFILE_RE.test(item.trim()),
+          )
+          .slice(0, MAX_FILES_PER_REPO);
+      }
+      push = body?.push === true;
+    } catch {
+      return c.json({ error: "请求体格式无效" }, 400);
+    }
+
+    if (!repoPath || !path.isAbsolute(repoPath)) {
+      return c.json({ error: "仓库路径无效" }, 400);
+    }
+    if (!message) {
+      return c.json({ error: "请填写提交说明" }, 400);
+    }
+    if (files.length === 0) {
+      return c.json({ error: "没有可提交的文件（lockfile 已自动忽略）" }, 400);
+    }
+
+    const scanRoot = path.join(homedir(), "Documents", "pro");
+    const normalizedRepo = path.resolve(repoPath);
+    if (!isInsideRoot(normalizedRepo, scanRoot) || !isGitRepoDir(normalizedRepo)) {
+      return c.json({ error: "目标目录不是允许提交的 Git 仓库" }, 403);
+    }
+
+    const safeFiles: string[] = [];
+    for (const file of files) {
+      const resolvedFile = path.resolve(normalizedRepo, file);
+      if (!isInsideRoot(resolvedFile, normalizedRepo)) {
+        return c.json({ error: `非法文件路径：${file}` }, 400);
+      }
+      safeFiles.push(file);
+    }
+
+    let hash = "";
+    try {
+      await execFileAsync("git", ["-C", normalizedRepo, "add", "-A", "--", ...safeFiles], {
+        timeout: 10_000,
+      });
+      await execFileAsync("git", ["-C", normalizedRepo, "commit", "-m", message], {
+        timeout: 30_000,
+      });
+      const { stdout: hashOut } = await execFileAsync(
+        "git",
+        ["-C", normalizedRepo, "rev-parse", "--short", "HEAD"],
+        { timeout: 3_000 },
+      );
+      hash = hashOut.trim();
+    } catch (error) {
+      const detail =
+        error && typeof error === "object" && "stderr" in error
+          ? String((error as { stderr?: unknown }).stderr || "").trim()
+          : "";
+      const fallback = error instanceof Error ? error.message : "提交失败";
+      return c.json({ error: detail || fallback }, 500);
+    }
+
+    if (!push) {
+      return c.json({ ok: true, hash, message, pushed: false });
+    }
+
+    try {
+      await execFileAsync("git", ["-C", normalizedRepo, "push"], { timeout: 60_000 });
+      return c.json({ ok: true, hash, message, pushed: true });
+    } catch (error) {
+      const detail =
+        error && typeof error === "object" && "stderr" in error
+          ? String((error as { stderr?: unknown }).stderr || "").trim()
+          : "";
+      const fallback = error instanceof Error ? error.message : "推送失败";
+      return c.json({
+        ok: true,
+        hash,
+        message,
+        pushed: false,
+        pushError: detail || fallback,
+      });
+    }
+  });
+
+  // 独立推送接口：用于直接推送已提交但尚未推送到远端的本地提交（绝不强推）。
+  app.post("/api/local-git-push", async (c) => {
+    const actor = await sessionActor(c.req.raw);
+    if (!actor) return c.json({ error: "请先登录" }, 401);
+
+    let repoPath = "";
+    try {
+      const body = (await c.req.json()) as { repoPath?: unknown };
+      if (typeof body?.repoPath === "string") repoPath = body.repoPath.trim();
+    } catch {
+      return c.json({ error: "请求体格式无效" }, 400);
+    }
+    if (!repoPath || !path.isAbsolute(repoPath)) {
+      return c.json({ error: "仓库路径无效" }, 400);
+    }
+    const scanRoot = path.join(homedir(), "Documents", "pro");
+    const normalizedRepo = path.resolve(repoPath);
+    if (!isInsideRoot(normalizedRepo, scanRoot) || !isGitRepoDir(normalizedRepo)) {
+      return c.json({ error: "目标目录不是允许推送的 Git 仓库" }, 403);
+    }
+    try {
+      const { stdout, stderr } = await execFileAsync("git", ["-C", normalizedRepo, "push"], {
+        timeout: 60_000,
+      });
+      return c.json({ ok: true, output: (stdout || stderr || "").trim() });
+    } catch (error) {
+      const detail =
+        error && typeof error === "object" && "stderr" in error
+          ? String((error as { stderr?: unknown }).stderr || "").trim()
+          : "";
+      const fallback = error instanceof Error ? error.message : "推送失败";
+      return c.json({ error: detail || fallback }, 500);
+    }
   });
 }

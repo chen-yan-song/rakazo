@@ -1,5 +1,6 @@
 import { i18n } from "@lingui/core";
 import { orderTranscriptItemsByTask } from "../../../lib/chat/group-tasks";
+import { TurnMinimap } from "./TurnMinimap";
 import { useLingui } from "@lingui/react/macro";
 import { useTimeout } from "@rakazo/chat-ui/hooks";
 import type {
@@ -864,7 +865,7 @@ export const Transcript = memo(function Transcript({
                     className={
                       peerReceipt
                         ? undefined
-                        : `relative flex ${own ? "justify-end" : "justify-start"}`
+                        : `relative flex ${own ? "justify-end" : "justify-center"}`
                     }
                   >
                     <div
@@ -969,6 +970,7 @@ export const Transcript = memo(function Transcript({
           ) : null}
         </div>
       </ImageGalleryProvider>
+      <TurnMinimap messages={shownMessages} scrollRef={scrollRef} />
       <span role="status" data-testid="reply-announcement" className="sr-only">
         {announcement}
       </span>

@@ -472,11 +472,11 @@ export const MessageView = memo(function MessageView({
     return (
       <LocalFileWorkspaceScope botId={workspaceBotId} rpc={rpc}>
         {messageContext}
-        <div className="relative w-fit max-w-full [@media(hover:none)]:w-full">
-          <div className="flex w-fit max-w-full justify-start [@media(hover:none)]:w-full">
+        <div className="relative w-full max-w-full">
+          <div className="flex w-full max-w-full justify-start">
             <div
               data-testid="message-bot-bubble"
-              className="max-w-full space-y-2.5 text-body-lg text-foreground"
+              className="w-full max-w-full space-y-2.5 text-body-lg text-foreground"
               dir="auto"
             >
               {visibleNarrationBlocks.map((block, i) => {

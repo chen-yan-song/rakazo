@@ -105,6 +105,7 @@ import { mountBotAvatarFiles } from "./bots/bot-avatar-file.js";
 import { createSpeechSummarizer } from "./calls/speech-summary.js";
 import { mountVoiceHttpRoutes } from "./calls/voice.js";
 import { mountLocalGitDiffRoute } from "./http/local-git-diff.js";
+import { mountWorkspaceFileSaveRoute } from "./http/workspace-file-save.js";
 import { mountBrowserSync } from "./computers/browser-sync-http.js";
 import { startHomeCleanup } from "./computers/home-cleanup.js";
 import { localSignupAdmitter, mountLocalComputerHost } from "./computers/local-settings.js";
@@ -824,6 +825,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   mountArtifactHttpRoutes(app, routerDeps, sessionActor, env);
   mountVoiceHttpRoutes(app, { prisma, secrets, env }, (c) => sessionActor(c.req.raw), env);
   mountLocalGitDiffRoute(app, sessionActor);
+  mountWorkspaceFileSaveRoute(app, { prisma, sandbox, home, sessionActor });
   const watch = watchCallAccess({ prisma, authSecret: env.authSecret, sessions });
   if (env.phoneCallsEnabled) mountWatchCallRoute(app, watch, env);
   mountAccountImportRoute(
