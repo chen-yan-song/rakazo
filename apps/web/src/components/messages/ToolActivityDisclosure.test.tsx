@@ -108,8 +108,10 @@ describe("ToolActivityDisclosure", () => {
     expect(html).toContain('data-live="true"');
   });
 
-  it("starts open while working", () => {
-    expect(markup({ live: true, stepCount: 2 })).toMatch(OPEN_TRIGGER);
+  it("starts collapsed while working", () => {
+    const html = markup({ live: true, stepCount: 2 });
+    const topTrigger = html.match(/data-testid="tool-activity"[\s\S]*?<button[^>]*aria-expanded="([^"]+)"/);
+    expect(topTrigger?.[1]).toBe("false");
   });
 
   it("is collapsed once done and expands to the tool rows", () => {
@@ -119,10 +121,10 @@ describe("ToolActivityDisclosure", () => {
     expect(html).toContain("Shell ×2");
   });
 
-  it("folds when the run finishes", () => {
+  it("stays collapsed while working and after finishing", () => {
     const card = mountCard();
     card.render(true);
-    expect(card.details()?.getAttribute("aria-expanded")).toBe("true");
+    expect(card.details()?.getAttribute("aria-expanded")).toBe("false");
 
     card.render(false);
     expect(card.details()?.getAttribute("aria-expanded")).toBe("false");
@@ -130,14 +132,14 @@ describe("ToolActivityDisclosure", () => {
     card.unmount();
   });
 
-  it("keeps a manual collapse while more tools arrive in the same run", () => {
+  it("keeps a manual expand while more tools arrive in the same run", () => {
     const card = mountCard();
     card.render(true, 2);
     flushSync(() => card.summary()?.click());
-    expect(card.details()?.getAttribute("aria-expanded")).toBe("false");
+    expect(card.details()?.getAttribute("aria-expanded")).toBe("true");
 
     card.render(true, 3);
-    expect(card.details()?.getAttribute("aria-expanded")).toBe("false");
+    expect(card.details()?.getAttribute("aria-expanded")).toBe("true");
     expect(card.summary()?.parentElement?.textContent).toContain("Working…3 tools");
 
     card.render(false, 3);

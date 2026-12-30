@@ -341,8 +341,8 @@ export function ToolSteps({
 }
 
 /**
- * 顶层胶囊式执行时间线组件：运行中默认展开，完成后自动收起为「已工作 Xm ⌄ ◦ N/N steps」，
- * 支持顶层胶囊、二级摘要分组、三级单步详情与历史步骤的逐层折叠与展开。
+ * 顶层胶囊式执行时间线组件：运行中与完成后均默认收起为胶囊摘要行（运行中显示「处理中… ⌄ ◦ N 个工具」，完成后显示「已工作 Xm ⌄ ◦ N/N steps」），
+ * 支持顶层胶囊、二级摘要分组、三级单步详情与历史步骤的逐层手动展开与折叠。
  */
 export function ToolActivityDisclosure({
   live,
@@ -363,7 +363,7 @@ export function ToolActivityDisclosure({
   return (
     <Collapsible
       key={live ? "working" : "actions"}
-      defaultOpen={live}
+      defaultOpen={false}
       data-testid="tool-activity"
       data-live={live || undefined}
       className="group"
